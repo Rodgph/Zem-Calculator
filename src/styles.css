@@ -72,6 +72,11 @@ a { color: inherit; text-decoration: none; }
 }
 
 .main-nav, .heading-actions { display: flex; align-items: center; gap: 12px; }
+.extension-manager { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.extension-status { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.extension-status.installed { color: var(--green); }
+.extension-status.update { color: #ffd58a; }
+.extension-status.missing { color: var(--muted); }
 .container-select {
   display: flex;
   align-items: center;
@@ -282,6 +287,7 @@ h2 { font-size: 21px; }
 .product-name-cell { min-width: 220px; }
 .product-ident { display: flex; align-items: center; gap: 10px; }
 .product-ident.kit-ident { padding-left: 17px; }
+.product-ident.kit-ident-deep { padding-left: 34px; }
 .kit-branch { color: #97a89d; font-size: 19px; line-height: 1; }
 .product-ident > span:last-child { display: grid; gap: 5px; min-width: 0; }
 .product-ident strong { max-width: 205px; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: #f1f4fa; }
@@ -293,6 +299,11 @@ h2 { font-size: 21px; }
 .editable-sku input { width: 100px; min-width: 0; padding: 2px 3px; border: 1px solid transparent; border-radius: 4px; outline: 0; color: var(--muted); background: transparent; font-size: 11px; }
 .editable-sku input:hover { border-color: var(--border); }
 .editable-sku input:focus { border-color: rgba(145,240,202,.5); background: rgba(255,255,255,.08); }
+.sku-variation-badge { justify-self: start; width: fit-content; padding: 2px 7px; border: 1px solid rgba(145,240,202,.2); border-radius: 999px; color: #a7f2d2 !important; background: rgba(55,155,119,.1); font-size: 10px !important; }
+.sku-variation-member { color: #c1d5ff !important; border-color: rgba(147,176,255,.24); background: rgba(83,111,190,.13); }
+.ad-type-badge { justify-self: start; width: fit-content; padding: 2px 7px; border: 1px solid rgba(255,201,122,.24); border-radius: 999px; color: #ffd28b !important; background: rgba(193,128,45,.11); font-size: 10px !important; }
+.ad-type-color { color: #c1d5ff !important; border-color: rgba(147,176,255,.24); background: rgba(83,111,190,.13); }
+.ad-type-color_quantity { color: #e4caff !important; border-color: rgba(200,158,255,.28); background: rgba(131,79,172,.14); }
 .product-description-copy { display: block; max-width: 210px; overflow: hidden; padding: 0; border: 0; color: var(--muted); background: transparent; font-size: 11px; line-height: 1.4; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: copy; }
 .product-description-copy:hover, .product-description-copy:focus-visible { color: var(--green); text-decoration: underline; text-underline-offset: 2px; }
 .description-edit-button { justify-self: start; padding: 0; border: 0; color: #78869a; background: transparent; font-size: 10px; text-align: left; }
@@ -316,6 +327,8 @@ h2 { font-size: 21px; }
 .icon-button { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; font-size: 22px; }
 .icon-button:hover { background: rgba(255,255,255,.08); }
 .products-table td:last-child .icon-button { display: inline-grid; vertical-align: middle; }
+.ad-create-button { color: #e4d7ff; font-size: 16px; }
+.ad-create-button:hover { background: rgba(141,109,228,.16); }
 .add-kit-button { color: var(--green); }
 .add-kit-button:hover { background: var(--green-soft); }
 .kit-row { background: rgba(145,240,202,.025); }
@@ -369,6 +382,7 @@ h2 { font-size: 21px; }
 @media (max-width: 760px) {
   .site-header { align-items: flex-start; flex-direction: column; gap: 13px; padding: 15px 20px; }
   .main-nav { width: 100%; justify-content: space-between; }
+  .extension-manager { align-items: flex-start; }
   .container-select { flex: 1; }
   .container-select select { max-width: none; flex: 1; min-width: 0; }
   main { width: min(100% - 32px, 1200px); }
@@ -394,6 +408,8 @@ h2 { font-size: 21px; }
 @media (max-width: 430px) {
   .main-nav { align-items: stretch; flex-direction: column; }
   .main-nav > .btn { width: 100%; }
+  .extension-manager { align-items: stretch; }
+  .extension-manager > .btn { width: 100%; }
   .container-select { justify-content: space-between; }
   .heading-actions .btn { flex: 1; padding-inline: 10px; }
   .marketplace-fee-row { grid-template-columns: 1fr; gap: 0; }

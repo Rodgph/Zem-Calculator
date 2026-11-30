@@ -62,6 +62,30 @@ export function calculateProduct(product, market, fees) {
   return { price, profit: price * margin, margin: margin * 100 };
 }
 
+function roundPriceToEnding99(price) {
+  const adjustedCents = Math.round(price * 100);
+  const wholeCents = Math.floor(adjustedCents / 100) * 100;
+  const lowerEndingCents = wholeCents - 1;
+  const upperEndingCents = wholeCents + 99;
+  const lowerDistance = Math.abs(adjustedCents - lowerEndingCents);
+  const upperDistance = Math.abs(adjustedCents - upperEndingCents);
+
+  return Math.max(
+    99,
+    lowerDistance < upperDistance ? lowerEndingCents : upperEndingCents,
+  ) / 100;
+}
+
+export function getUpsellerListingPrice(shopeePrice) {
+  if (!Number.isFinite(shopeePrice) || shopeePrice <= 0) return Number.NaN;
+  return roundPriceToEnding99(shopeePrice + 35);
+}
+
+export function getUpsellerPromotionPrice(shopeePrice) {
+  if (!Number.isFinite(shopeePrice) || shopeePrice <= 0) return Number.NaN;
+  return roundPriceToEnding99(shopeePrice);
+}
+
 export function formatCurrency(value) {
   return Number.isFinite(value)
     ? value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })

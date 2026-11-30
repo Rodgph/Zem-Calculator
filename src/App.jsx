@@ -34,6 +34,17 @@ function isSpreadsheet(file) {
   return /\.(xlsx|xls|csv)$/i.test(file.name);
 }
 
+function isNewerVersion(candidate, current) {
+  const candidateParts = candidate.split('.').map(Number);
+  const currentParts = current.split('.').map(Number);
+  const length = Math.max(candidateParts.length, currentParts.length);
+  for (let index = 0; index < length; index += 1) {
+    const difference = (candidateParts[index] || 0) - (currentParts[index] || 0);
+    if (difference) return difference > 0;
+  }
+  return false;
+}
+
 function NotFound() {
   return (
     <section className="card empty-page">
@@ -60,6 +71,7 @@ export default function App() {
   const [importStatus, setImportStatus] = useState('');
   const [draggingFile, setDraggingFile] = useState(false);
   const [addProductOpen, setAddProductOpen] = useState(false);
+  const [extensionStatus, setExtensionStatus] = useState({ state: 'checking', installed: '', latest: '' });
   const fileInput = useRef(null);
   const dragDepth = useRef(0);
   const navigate = useNavigate();
@@ -84,6 +96,74 @@ export default function App() {
   useEffect(() => {
     refreshContainers();
   }, [refreshContainers]);
+
+  useEffect(() => {
+    let active = true;
+    let latestVersion = '';
+    let installedVersion = '';
+    let attempts = 0;
+    let pingTimer;
+    let timeoutTimer;
+    const nonce = window.crypto.randomUUID();
+
+    function updateStatus() {
+      if (!active || !installedVersion || !latestVersion) return;
+      setExtensionStatus({
+        state: isNewerVersion(latestVersion, installedVersion) ? 'update' : 'installed',
+        installed: installedVersion,
+        latest: latestVersion,
+      });
+    }
+
+    function handleExtensionStatus(event) {
+      if (
+        event.source !== window
+        || event.origin !== window.location.origin
+        || event.data?.type !== 'zem-extension-status'
+        || event.data.nonce !== nonce
+        || typeof event.data.version !== 'string'
+      ) {
+        return;
+      }
+      installedVersion = event.data.version;
+      updateStatus();
+    }
+
+    window.addEventListener('message', handleExtensionStatus);
+    fetch('/upseller-extension-version.json', { cache: 'no-store' })
+      .then(response => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+      })
+      .then(manifest => {
+        if (!active || typeof manifest.version !== 'string') return;
+        latestVersion = manifest.version;
+        updateStatus();
+      })
+      .catch(() => {
+        if (active) setExtensionStatus({ state: 'unavailable', installed: installedVersion, latest: '' });
+      });
+
+    function ping() {
+      if (!active || installedVersion || attempts >= 10) return;
+      attempts += 1;
+      window.postMessage({ type: 'zem-extension-ping', nonce }, window.location.origin);
+      pingTimer = window.setTimeout(ping, 400);
+    }
+    ping();
+    timeoutTimer = window.setTimeout(() => {
+      if (active && !installedVersion) {
+        setExtensionStatus(current => ({ ...current, state: 'missing' }));
+      }
+    }, 4500);
+
+    return () => {
+      active = false;
+      window.removeEventListener('message', handleExtensionStatus);
+      window.clearTimeout(pingTimer);
+      window.clearTimeout(timeoutTimer);
+    };
+  }, []);
 
   function notify(message, type = 'success') {
     setNotice({ message, type });
@@ -248,6 +328,27 @@ export default function App() {
           >
             Produtos
           </Link>
+          <div className="extension-manager">
+            <span className={`extension-status ${extensionStatus.state}`} role="status" aria-live="polite">
+              {extensionStatus.state === 'checking' ? 'Verificando extensão…'
+                : extensionStatus.state === 'missing' ? 'Extensão não detectada ou antiga'
+                  : extensionStatus.state === 'update' ? `Atualização ${extensionStatus.latest} disponível`
+                    : extensionStatus.state === 'installed' ? `Extensão instalada · v${extensionStatus.installed}`
+                      : 'Versão da extensão indisponível'}
+            </span>
+            <a
+              className="btn ghost"
+              href="/upseller-extension.zip"
+              download
+              title={extensionStatus.state === 'update'
+                ? 'Extraia o ZIP por cima da pasta instalada e clique em Recarregar em chrome://extensions.'
+                : 'Baixe e carregue a pasta extraída em chrome://extensions.'}
+            >
+              {extensionStatus.state === 'update' ? 'Baixar atualização'
+                : extensionStatus.state === 'missing' ? 'Baixar/atualizar extensão'
+                  : 'Baixar extensão'}
+            </a>
+          </div>
           <button className="btn" type="button" onClick={() => setAddProductOpen(true)}>
             + Adicionar produto
           </button>

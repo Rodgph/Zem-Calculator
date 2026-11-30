@@ -1,0 +1,428 @@
+const SUPABASE_ORIGIN = 'https://chthfkbrkcwgcsijwjix.supabase.co';
+const FUNCTION_PATH = '/functions/v1/generate-listing';
+const IMAGE_GENERATION_CONCURRENCY = 3;
+
+function post(port, message) {
+  try {
+    port.postMessage(message);
+  } catch {
+    // The page may have closed while a request was in flight.
+  }
+}
+
+function getSupabaseConfig(product) {
+  let url;
+  try {
+    url = new URL(product.supabaseUrl);
+  } catch {
+    throw new Error('A configuração do Supabase recebida do catálogo é inválida.');
+  }
+  if (
+    url.origin !== SUPABASE_ORIGIN
+    || typeof product.supabaseAnonKey !== 'string'
+    || !product.supabaseAnonKey.startsWith('sb_publishable_')
+  ) {
+    throw new Error('A configuração pública do Supabase não corresponde a este catálogo.');
+  }
+  return { url: url.origin, key: product.supabaseAnonKey };
+}
+
+async function invokeGenerator(config, body, signal) {
+  const request = {
+    method: 'POST',
+    headers: {
+      apikey: config.key,
+      Authorization: `Bearer ${config.key}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  };
+  if (signal) request.signal = signal;
+  const response = await fetch(`${config.url}${FUNCTION_PATH}`, request);
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(result?.error || `A função do Supabase respondeu com HTTP ${response.status}.`);
+  }
+  return result;
+}
+
+function waitForCategorySelection(port) {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      cleanup();
+      reject(new Error('A seleção da categoria não foi concluída a tempo.'));
+    }, 5 * 60 * 1000);
+    const cleanup = () => {
+      clearTimeout(timeout);
+      port.onMessage.removeListener(onMessage);
+      port.onDisconnect.removeListener(onDisconnect);
+    };
+    const onMessage = message => {
+      if (message.type === 'category-complete') {
+        cleanup();
+        resolve(message.path);
+      } else if (message.type === 'category-error') {
+        cleanup();
+        reject(new Error(message.message || 'Não foi possível concluir a seleção da categoria.'));
+      }
+    };
+    const onDisconnect = () => {
+      cleanup();
+      reject(new Error('A conexão com o formulário foi encerrada antes da seleção da categoria.'));
+    };
+
+    port.onMessage.addListener(onMessage);
+    port.onDisconnect.addListener(onDisconnect);
+  });
+}
+
+function validateProduct(product) {
+  if (
+    !product
+    || typeof product.title !== 'string'
+    || typeof product.description !== 'string'
+    || typeof product.sku !== 'string'
+    || !product.sku.trim()
+    || product.sku.trim().length > 100
+    || !Number.isFinite(Number(product.price))
+    || Number(product.price) <= 0
+    || !Number.isFinite(Number(product.listingPrice))
+    || Number(product.listingPrice) <= 0
+    || !Number.isFinite(Number(product.promotionPrice))
+    || Number(product.promotionPrice) <= 0
+    || !Array.isArray(product.images)
+    || product.images.length < 1
+    || product.images.length > 2
+    || (product.relatedProducts !== undefined
+      && (!Array.isArray(product.relatedProducts)
+        || product.relatedProducts.length < 1
+        || product.relatedProducts.length > 20
+        || product.relatedProducts.some(candidate =>
+          !candidate
+          || typeof candidate.sku !== 'string'
+          || !candidate.sku.trim()
+          || candidate.sku.length > 200
+          || typeof candidate.title !== 'string'
+          || candidate.title.length > 500
+          || typeof candidate.description !== 'string'
+          || candidate.description.length > 5000
+          || (candidate.kitQuantity !== null
+            && candidate.kitQuantity !== undefined
+            && (!Number.isInteger(candidate.kitQuantity)
+              || candidate.kitQuantity < 1
+              || candidate.kitQuantity > 10000))
+        )))
+  ) {
+    throw new Error('Os dados do produto estão incompletos. Verifique SKU, preço de venda, preço final e imagens.');
+  }
+  if (
+    Array.isArray(product.relatedProducts)
+    && !product.relatedProducts.some(candidate =>
+      candidate.sku.toLocaleUpperCase('pt-BR') === product.sku.trim().toLocaleUpperCase('pt-BR'),
+    )
+  ) {
+    throw new Error('A lista de opções não inclui o SKU selecionado.');
+  }
+  if (product.skuFamily !== undefined && product.skuFamily !== null) {
+    const family = product.skuFamily;
+    const relatedSkus = new Set((product.relatedProducts || []).map(candidate =>
+      candidate.sku.toLocaleUpperCase('pt-BR'),
+    ));
+    if (
+      !family
+      || typeof family !== 'object'
+      || family.type !== 'color'
+      || typeof family.baseSku !== 'string'
+      || !family.baseSku.trim()
+      || !Array.isArray(family.skus)
+      || family.skus.length < 2
+      || family.skus.length > 20
+      || family.skus.some(sku => typeof sku !== 'string' || !sku.trim() || !relatedSkus.has(sku.trim().toLocaleUpperCase('pt-BR')))
+      || new Set(family.skus.map(sku => sku.trim().toLocaleUpperCase('pt-BR'))).size !== family.skus.length
+      || !family.skus.some(sku => sku.trim().toLocaleUpperCase('pt-BR') === family.baseSku.trim().toLocaleUpperCase('pt-BR'))
+      || !family.skus.some(sku => sku.trim().toLocaleUpperCase('pt-BR') === product.sku.trim().toLocaleUpperCase('pt-BR'))
+    ) {
+      throw new Error('A família de variações do catálogo está inválida ou não corresponde aos produtos relacionados.');
+    }
+  }
+}
+
+function isValidShippingDetails(details) {
+  if (!details || typeof details !== 'object') return false;
+  const { weightKg, widthCm, lengthCm, heightCm } = details;
+  return typeof weightKg === 'number'
+    && Number.isFinite(weightKg)
+    && weightKg >= 0.01
+    && weightKg <= 999999.99
+    && [widthCm, lengthCm, heightCm].every(value =>
+      typeof value === 'number'
+      && Number.isFinite(value)
+      && value >= 1
+      && value <= 999999.99,
+    );
+}
+
+async function runGeneration(port, product, onListing) {
+  try {
+    validateProduct(product);
+    const config = getSupabaseConfig(product);
+    const imageUrls = product.images;
+    const productData = {
+      title: product.title,
+      description: product.description,
+      price: Number(product.price),
+      sku: product.sku || '',
+      images: imageUrls,
+      skuFamily: product.skuFamily || null,
+      relatedProducts: product.relatedProducts || [{
+        sku: product.sku,
+        title: product.title,
+        description: product.description,
+        kitQuantity: null,
+      }],
+    };
+
+    post(port, { type: 'status', message: 'Analisando as informações e imagens do produto…' });
+    const listing = await invokeGenerator(config, { action: 'analyze', product: productData });
+    if (
+      typeof listing.title !== 'string'
+      || typeof listing.description !== 'string'
+      || !isValidShippingDetails(listing.shippingDetails)
+      || !Array.isArray(listing.imagePrompts)
+      || listing.imagePrompts.length !== 9
+      || !['simple', 'variants'].includes(listing.listingMode)
+      || !['none', 'color', 'quantity', 'color_quantity'].includes(listing.variationType)
+      || !Array.isArray(listing.variantProducts)
+      || listing.variantProducts.some(candidate =>
+        !candidate
+        || typeof candidate.sku !== 'string'
+        || !candidate.sku.trim()
+        || (candidate.kitQuantity !== null
+          && (!Number.isInteger(candidate.kitQuantity)
+            || candidate.kitQuantity < 1
+            || candidate.kitQuantity > 10000))
+      )
+      || !Array.isArray(listing.variantLabels)
+      || listing.variantLabels.some(label => typeof label !== 'string' || !label.trim())
+      || (listing.variantColorOptions !== undefined
+        && (!Array.isArray(listing.variantColorOptions)
+          || listing.variantColorOptions.some(option =>
+            !option
+            || typeof option.sku !== 'string'
+            || !option.sku.trim()
+            || typeof option.color !== 'string'
+            || !option.color.trim()
+            || typeof option.confidence !== 'number'
+            || !Number.isFinite(option.confidence)
+            || option.confidence < 0
+            || option.confidence > 1)))
+      || typeof listing.classificationConfidence !== 'number'
+      || !Number.isFinite(listing.classificationConfidence)
+      || listing.classificationConfidence < 0
+      || listing.classificationConfidence > 1
+      || (listing.listingMode === 'variants'
+        && (listing.variationType === 'none'
+          || listing.variantProducts.length < 1
+          || !listing.variantProducts.some(candidate => candidate.sku === productData.sku)))
+      || (listing.listingMode === 'simple'
+        && (listing.variationType !== 'none'
+          || listing.variantProducts.length !== 0
+          || listing.variantLabels.length !== 0))
+    ) {
+      throw new Error('A função do Supabase não retornou título, imagens e estimativas de envio válidas. Publique a versão atualizada da função.');
+    }
+
+    onListing({
+      config,
+      product: productData,
+      listing: {
+        title: listing.title,
+        description: listing.description,
+        listingMode: listing.listingMode,
+        variationType: listing.variationType,
+        variantProducts: listing.variantProducts,
+        variantLabels: listing.variantLabels,
+        variantColorOptions: listing.variantColorOptions || [],
+        variantColorWarning: typeof listing.variantColorWarning === 'string'
+          ? listing.variantColorWarning
+          : '',
+        classificationConfidence: listing.classificationConfidence,
+        shippingDetails: listing.shippingDetails,
+      },
+    });
+    const categorySelection = listing.listingMode === 'simple'
+      ? waitForCategorySelection(port)
+      : null;
+    post(port, {
+      type: 'listing',
+      title: listing.title,
+      description: listing.description,
+      sku: productData.sku,
+      baseSku: productData.skuFamily?.baseSku || productData.sku,
+      listingPrice: Number(product.listingPrice),
+      listingMode: listing.listingMode,
+      variationType: listing.variationType,
+      variantProducts: listing.variantProducts,
+      variantLabels: listing.variantLabels,
+      variantColorOptions: listing.variantColorOptions || [],
+      variantColorWarning: typeof listing.variantColorWarning === 'string'
+        ? listing.variantColorWarning
+        : '',
+      classificationConfidence: listing.classificationConfidence,
+      classificationNote: listing.classificationNote,
+      shippingDetails: listing.shippingDetails,
+      totalImages: listing.imagePrompts.length,
+    });
+
+    if (listing.listingMode === 'variants') return;
+
+    let nextImageIndex = 0;
+    let activeRequests = 0;
+    let completedImages = 0;
+    let generationError = null;
+    const imageControllers = new Set();
+    const generateImages = async () => {
+      while (!generationError) {
+        const index = nextImageIndex;
+        nextImageIndex += 1;
+        if (index >= listing.imagePrompts.length) return;
+
+        const startedAt = Date.now();
+        activeRequests += 1;
+        post(port, { type: 'image-start', index });
+        post(port, {
+          type: 'status',
+          message: `Gerando imagens: ${completedImages} de ${listing.imagePrompts.length} concluídas; ${activeRequests} em andamento…`,
+        });
+        try {
+          const controller = new AbortController();
+          imageControllers.add(controller);
+          let result;
+          try {
+            result = await invokeGenerator(config, {
+              action: 'image',
+              prompt: listing.imagePrompts[index],
+              images: imageUrls,
+            }, controller.signal);
+          } finally {
+            imageControllers.delete(controller);
+          }
+          if (typeof result.imageUrl !== 'string' || !result.imageUrl.trim()) {
+            throw new Error(`O Supabase não retornou o endereço da imagem ${index + 1}.`);
+          }
+          const durationMs = Date.now() - startedAt;
+          completedImages += 1;
+          post(port, { type: 'image', index, url: result.imageUrl, durationMs });
+          activeRequests -= 1;
+          post(port, {
+            type: 'status',
+            message: `Gerando imagens: ${completedImages} de ${listing.imagePrompts.length} concluídas; ${activeRequests} em andamento…`,
+          });
+        } catch (error) {
+          const durationMs = Date.now() - startedAt;
+          activeRequests -= 1;
+          post(port, {
+            type: 'image-error',
+            index,
+            durationMs,
+            message: error.message || `A geração da imagem ${index + 1} falhou.`,
+          });
+          if (!generationError) generationError = error;
+          return;
+        }
+      }
+    };
+
+    const imageGenerationTask = Promise.all(
+      Array.from(
+        { length: Math.min(IMAGE_GENERATION_CONCURRENCY, listing.imagePrompts.length) },
+        () => generateImages(),
+      ),
+    ).then(() => {
+      if (generationError) throw generationError;
+    });
+    imageGenerationTask.catch(() => {});
+
+    try {
+      await categorySelection;
+    } catch (error) {
+      imageControllers.forEach(controller => controller.abort());
+      await imageGenerationTask.catch(() => {});
+      throw error;
+    }
+
+    post(port, { type: 'status', message: 'Categoria confirmada. Continuando o preenchimento enquanto as imagens são geradas…' });
+    post(port, {
+      type: 'shipping-details',
+      shippingDetails: listing.shippingDetails,
+    });
+    post(port, {
+      type: 'listing-price',
+      basePrice: productData.price,
+      listingPrice: Number(product.listingPrice),
+      promotionPrice: Number(product.promotionPrice),
+    });
+    await imageGenerationTask;
+    if (generationError) throw generationError;
+    post(port, { type: 'complete' });
+  } catch (error) {
+    post(port, { type: 'error', message: error.message || 'Não foi possível gerar o anúncio.' });
+  }
+}
+
+async function handleCategoryOptions(port, context, message) {
+  try {
+    if (
+      typeof message.requestId !== 'string'
+      || !Array.isArray(message.candidates)
+      || !Array.isArray(message.path)
+    ) {
+      throw new Error('A solicitação de classificação de categoria é inválida.');
+    }
+    if (!context) throw new Error('A análise do produto ainda não está pronta.');
+
+    const decision = await invokeGenerator(context.config, {
+      action: 'classify-category',
+      product: context.product,
+      listing: context.listing,
+      path: message.path,
+      candidates: message.candidates,
+    });
+    if (
+      decision.optionIndex !== null
+      && (!Number.isInteger(decision.optionIndex)
+        || decision.optionIndex < 0
+        || decision.optionIndex >= message.candidates.length)
+    ) {
+      throw new Error('A IA retornou uma categoria que não está disponível no UpSeller.');
+    }
+    post(port, {
+      type: 'category-choice',
+      requestId: message.requestId,
+      optionIndex: decision.optionIndex,
+    });
+  } catch (error) {
+    post(port, {
+      type: 'category-choice',
+      requestId: message.requestId,
+      error: error.message || 'Não foi possível classificar a categoria.',
+    });
+  }
+}
+
+chrome.runtime.onConnect.addListener(port => {
+  if (port.name !== 'zem-listing') return;
+  let started = false;
+  let categoryContext = null;
+  port.onMessage.addListener(message => {
+    if (message?.type === 'category-options') {
+      handleCategoryOptions(port, categoryContext, message);
+      return;
+    }
+    if (started || message?.type !== 'generate') return;
+    started = true;
+    runGeneration(port, message.product, context => {
+      categoryContext = context;
+    });
+  });
+});
