@@ -3,7 +3,6 @@ dist
 .env
 .env.*
 supabase/
-upseller-extension/
 *.sql
 *.zip
 *.rar

@@ -6,7 +6,7 @@ import KitFormDialog from '../components/KitFormDialog.jsx';
 import MarketplaceFeesDialog from '../components/MarketplaceFeesDialog.jsx';
 import Modal from '../components/Modal.jsx';
 import ProductFormDialog from '../components/ProductFormDialog.jsx';
-import { supabase } from '../lib/supabase.js';
+import { supabase, SUPABASE_KEY, SUPABASE_URL } from '../lib/supabase.js';
 import {
   DEFAULT_FEES,
   DEFAULT_MARGIN,
@@ -14,10 +14,16 @@ import {
   PRICE_COLUMN_MARKETS,
   calculateProduct,
   formatCurrency,
+  getUpsellerListingPrice,
+  getUpsellerPromotionPrice,
   parseAmount,
 } from '../lib/pricing.js';
 import { publicImageUrl, removeImages, uploadImage } from '../lib/images.js';
-import { compareProductsByCode, matchesSkuPrefix } from '../lib/sku.js';
+import {
+  compareProductsByCode,
+  getSkuVariationMap,
+  matchesSkuPrefix,
+} from '../lib/sku.js';
 
 const PAGE_SIZE = 500;
 const MARKET_BY_KEY = Object.fromEntries(MARKETS.map(market => [market.key, market]));
@@ -66,6 +72,9 @@ function ProductRow({
   visibleMarkets,
   isKit = false,
   hasVariants = false,
+  indentLevel = 0,
+  skuVariation,
+  listingType = 'simple',
   displayImagePath,
   displaySecondaryImagePath,
   onSavePrice,
@@ -75,6 +84,8 @@ function ProductRow({
   onDelete,
   onViewImages,
   onAddKit,
+  onCreateAd,
+  relatedProducts = [],
   allowAddKit = false,
 }) {
   const [priceDraft, setPriceDraft] = useState(formatAmountInput(product.shopee));
@@ -206,10 +217,10 @@ function ProductRow({
   }
 
   return (
-    <tr className={isKit ? 'kit-row' : undefined}>
+    <tr className={indentLevel > 0 ? 'kit-row' : undefined}>
       <td className="product-name-cell">
-        <div className={`product-ident${isKit ? ' kit-ident' : ''}`}>
-          {isKit && <span className="kit-branch" aria-hidden="true">↳</span>}
+        <div className={`product-ident${indentLevel === 1 ? ' kit-ident' : ''}${indentLevel > 1 ? ' kit-ident-deep' : ''}`}>
+          {indentLevel > 0 && <span className="kit-branch" aria-hidden="true">↳</span>}
           {thumbnailImagePath ? (
             <button
               className="image-preview-button"
@@ -276,6 +287,22 @@ function ProductRow({
                 aria-label={`SKU do produto ${product.nome || product.sku}`}
               />
             </small>
+            {skuVariation && (
+              <small className={`sku-variation-badge ${skuVariation.type === 'variant' ? 'sku-variation-member' : 'sku-variation-base'}`}>
+                {skuVariation.type === 'variant'
+                  ? `Variação ${skuVariation.letter} · Base ${skuVariation.baseSku}`
+                  : `Produto base · Variações ${skuVariation.letters.join(', ')}`}
+              </small>
+            )}
+            {listingType !== 'simple' && (
+              <small className={`ad-type-badge ad-type-${listingType}`}>
+                {{
+                  color: 'Variação de cor',
+                  quantity: 'Variação de quantidade',
+                  color_quantity: 'Variação de cor e quantidade',
+                }[listingType]}
+              </small>
+            )}
             {!isKit && (
               <>
                 <button
@@ -379,6 +406,20 @@ function ProductRow({
         );
       })}
       <td>
+        <button
+          className="icon-button ad-create-button"
+          type="button"
+          onClick={() => onCreateAd(product, {
+            title: nameDraft.trim() || product.nome || '',
+            description: descricaoDraft.trim(),
+            price: parseAmount(priceDraft) ?? calculations.shopee.price,
+            images: [primaryImagePath, secondaryImagePath].filter(Boolean).map(publicImageUrl),
+          }, relatedProducts, skuVariation)}
+          aria-label={`Criar anúncio com IA para ${product.nome || product.sku}`}
+          title="Criar anúncio com IA"
+        >
+          <span aria-hidden="true">🤖</span>
+        </button>
         {allowAddKit && !isKit && (
           <button className="icon-button add-kit-button" type="button" onClick={() => onAddKit(product)} aria-label={`Criar kit de ${product.nome || product.sku}`}>
             +
@@ -508,17 +549,134 @@ export default function ContainerPage({
     };
   }, []);
 
+  const skuVariations = useMemo(() => getSkuVariationMap(products), [products]);
+
   const productGroups = useMemo(() => {
+    const productsById = new Map(products.map(product => [String(product.id), product]));
+    const childrenByParent = new Map();
+    products.forEach(product => {
+      if (product.parent_product_id == null) return;
+      const parentId = String(product.parent_product_id);
+      const children = childrenByParent.get(parentId) || [];
+      children.push(product);
+      childrenByParent.set(parentId, children);
+    });
+    const parentsWithKits = new Set(
+      products
+        .filter(product => product.parent_product_id != null)
+        .map(product => String(product.parent_product_id)),
+    );
+    const getRelatedProducts = product => {
+      const familyProduct = product.parent_product_id != null
+        ? productsById.get(String(product.parent_product_id)) || product
+        : product;
+      const colorFamily = skuVariations.get(String(familyProduct.id));
+      const familyMembers = colorFamily?.members || [familyProduct];
+      const candidates = new Map([[String(product.id), product]]);
+      familyMembers.forEach(member => {
+        candidates.set(String(member.id), member);
+        (childrenByParent.get(String(member.id)) || []).forEach(child => {
+          candidates.set(String(child.id), child);
+        });
+      });
+      return [...candidates.values()];
+    };
+    const getListingType = product => {
+      const familyProduct = product.parent_product_id != null
+        ? productsById.get(String(product.parent_product_id)) || product
+        : product;
+      const colorFamily = skuVariations.get(String(familyProduct.id));
+      const familyMembers = colorFamily?.members || [familyProduct];
+      const hasColor = Boolean(colorFamily);
+      const hasQuantity = familyMembers.some(member => parentsWithKits.has(String(member.id)));
+      if (hasColor && hasQuantity) return 'color_quantity';
+      if (hasColor) return 'color';
+      if (hasQuantity) return 'quantity';
+      return 'simple';
+    };
     const query = filter.trim().toLocaleLowerCase('pt-BR');
     const matches = product =>
       `${product.nome || ''} ${product.sku || ''}`.toLocaleLowerCase('pt-BR').includes(query)
       && matchesSkuPrefix(product.sku, skuPrefix);
     const direction = codeOrder === 'desc' ? -1 : 1;
     const sortedProducts = [...products].sort((left, right) => compareProductsByCode(left, right, direction));
+
+    const colorFamiliesByRoot = new Map();
+    const colorRootByProductId = new Map();
+    const seenColorFamilies = new Set();
+    skuVariations.forEach(variation => {
+      const familyKey = variation.baseSku.toLocaleUpperCase('pt-BR');
+      if (seenColorFamilies.has(familyKey)) return;
+      seenColorFamilies.add(familyKey);
+
+      const membersById = new Map(
+        variation.members.map(member => [String(member.id), member]),
+      );
+      const members = [...membersById.values()];
+      const rootProduct = members.find(member =>
+        String(member.sku || '').trim().toLocaleUpperCase('pt-BR') === familyKey,
+      ) || [...members].sort((left, right) => {
+        const leftLetter = skuVariations.get(String(left.id))?.letter || '';
+        const rightLetter = skuVariations.get(String(right.id))?.letter || '';
+        return leftLetter.localeCompare(rightLetter, 'pt-BR')
+          || compareProductsByCode(left, right, direction);
+      })[0];
+      if (!rootProduct) return;
+
+      const rootId = String(rootProduct.id);
+      const colorMembers = members
+        .filter(member => String(member.id) !== rootId)
+        .sort((left, right) => {
+          const leftLetter = skuVariations.get(String(left.id))?.letter || '';
+          const rightLetter = skuVariations.get(String(right.id))?.letter || '';
+          return leftLetter.localeCompare(rightLetter, 'pt-BR')
+            || compareProductsByCode(left, right, direction);
+        });
+      colorFamiliesByRoot.set(rootId, { product: rootProduct, colorMembers });
+      members.forEach(member => colorRootByProductId.set(String(member.id), rootId));
+    });
+
     if (scope !== 'container') {
-      return sortedProducts
-        .filter(matches)
-        .map(product => ({ product, kits: [], productMatches: true, visible: true }));
+      const groups = [];
+      const handledColorFamilies = new Set();
+      sortedProducts.forEach(product => {
+        const rootId = colorRootByProductId.get(String(product.id));
+        if (!rootId) {
+          if (matches(product)) {
+            groups.push({
+              product,
+              kits: [],
+              colorVariants: [],
+              skuVariation: skuVariations.get(String(product.id)),
+              listingType: getListingType(product),
+              relatedProducts: getRelatedProducts(product),
+            });
+          }
+          return;
+        }
+        if (handledColorFamilies.has(rootId)) return;
+        handledColorFamilies.add(rootId);
+
+        const family = colorFamiliesByRoot.get(rootId);
+        const matchingVariants = family.colorMembers.filter(matches);
+        if (!matches(family.product) && matchingVariants.length === 0) return;
+        groups.push({
+          product: family.product,
+          kits: [],
+          colorVariants: matchingVariants.map(variant => ({
+            product: variant,
+            kits: [],
+            colorVariants: [],
+            skuVariation: skuVariations.get(String(variant.id)),
+            listingType: getListingType(variant),
+            relatedProducts: getRelatedProducts(variant),
+          })),
+          skuVariation: skuVariations.get(rootId),
+          listingType: getListingType(family.product),
+          relatedProducts: getRelatedProducts(family.product),
+        });
+      });
+      return groups.sort((left, right) => compareProductsByCode(left.product, right.product, direction));
     }
 
     const productIds = new Set(sortedProducts.map(product => String(product.id)));
@@ -531,22 +689,124 @@ export default function ContainerPage({
       kitsByParent.set(parentId, kits);
     });
     return sortedProducts
-      .filter(product => !product.parent_product_id)
+      .filter(product => !product.parent_product_id
+        && (!colorRootByProductId.has(String(product.id))
+          || colorRootByProductId.get(String(product.id)) === String(product.id)))
       .map(product => {
         const kits = kitsByParent.get(String(product.id)) || [];
         const matchingKits = kits.filter(matches);
         const productMatches = matches(product);
+        const colorFamily = colorFamiliesByRoot.get(String(product.id));
+        const colorVariants = (colorFamily?.colorMembers || [])
+          .map(variant => {
+            const variantKits = kitsByParent.get(String(variant.id)) || [];
+            const matchingVariantKits = variantKits.filter(matches);
+            return {
+              product: variant,
+              kits: matchingVariantKits,
+              colorVariants: [],
+              skuVariation: skuVariations.get(String(variant.id)),
+              listingType: getListingType(variant),
+              relatedProducts: getRelatedProducts(variant),
+              visible: matches(variant) || matchingVariantKits.length > 0,
+            };
+          })
+          .filter(variant => variant.visible);
         return {
           product,
           kits: matchingKits,
+          colorVariants,
+          skuVariation: skuVariations.get(String(product.id)),
+          listingType: getListingType(product),
+          relatedProducts: getRelatedProducts(product),
           productMatches,
-          visible: productMatches || matchingKits.length > 0,
+          visible: productMatches || matchingKits.length > 0 || colorVariants.length > 0,
         };
       })
       .filter(group => group.visible);
-  }, [codeOrder, filter, products, scope, skuPrefix]);
+  }, [codeOrder, filter, products, scope, skuPrefix, skuVariations]);
   const productCount = products.filter(product => !product.parent_product_id).length;
   const kitCount = products.length - productCount;
+
+  function createAd(product, values, relatedProducts = [], skuVariation = null) {
+    if (!values.images.length) {
+      onNotice('Adicione ao menos uma imagem ao produto antes de criar o anúncio.', 'error');
+      return;
+    }
+    if (!Number.isFinite(values.price) || values.price <= 0) {
+      onNotice('Informe um preço de venda Shopee válido antes de criar o anúncio.', 'error');
+      return;
+    }
+
+    const listingPrice = getUpsellerListingPrice(values.price);
+    const promotionPrice = getUpsellerPromotionPrice(values.price);
+    if (
+      !Number.isFinite(listingPrice)
+      || listingPrice <= 0
+      || listingPrice > 999999.99
+      || !Number.isFinite(promotionPrice)
+      || promotionPrice <= 0
+      || promotionPrice > 999999.99
+    ) {
+      onNotice('O preço calculado para o anúncio está fora do limite aceito pelo UpSeller.', 'error');
+      return;
+    }
+
+    const relatedProductMap = new Map([[String(product.id), product]]);
+    relatedProducts.forEach(relatedProduct => {
+      relatedProductMap.set(String(relatedProduct.id), relatedProduct);
+    });
+    const candidateProducts = [...relatedProductMap.values()];
+    if (candidateProducts.length > 20) {
+      onNotice('A família tem mais de 20 opções; reduza a família antes de pedir a classificação por IA.', 'error');
+      return;
+    }
+    const skuFamily = skuVariation && Array.isArray(skuVariation.members)
+      ? {
+        type: 'color',
+        baseSku: String(skuVariation.baseSku || ''),
+        skus: [...new Set(skuVariation.members.map(member => String(member.sku || '').trim()).filter(Boolean))],
+      }
+      : null;
+
+    const payload = {
+      title: values.title,
+      description: values.description,
+      price: values.price,
+      listingPrice,
+      promotionPrice,
+      sku: product.sku || '',
+      images: values.images,
+      skuFamily,
+      relatedProducts: candidateProducts.map(candidate => ({
+        sku: String(candidate.sku || ''),
+        title: String(candidate.nome || candidate.sku || ''),
+        description: String(candidate.descricao || ''),
+        image: candidate.img_path || candidate.img_path_secondary
+          ? publicImageUrl(candidate.img_path || candidate.img_path_secondary)
+          : '',
+        kitQuantity: candidate.parent_product_id != null
+          && candidate.kit_quantity != null
+          && Number.isFinite(Number(candidate.kit_quantity))
+          && Number.isInteger(Number(candidate.kit_quantity))
+          && Number(candidate.kit_quantity) >= 1
+          && Number(candidate.kit_quantity) <= 10000
+          ? Number(candidate.kit_quantity)
+          : null,
+      })),
+      supabaseUrl: SUPABASE_URL,
+      supabaseAnonKey: SUPABASE_KEY,
+    };
+    const url = new URL('https://app.upseller.com/pt/products/shopee/create');
+    url.hash = new URLSearchParams({ 'zem-listing': JSON.stringify(payload) }).toString();
+    const opened = window.open(url.href, '_blank');
+    if (!opened) {
+      onNotice('O navegador bloqueou a nova guia do UpSeller. Permita pop-ups para este site.', 'error');
+      return;
+    }
+    opened.opener = null;
+    onNotice('UpSeller aberto. A extensão vai gerar o título, a descrição e nove imagens.');
+  }
 
   async function savePrice(product, price) {
     const { error } = await supabase.from('products').update({ shopee: price }).eq('id', product.id);
@@ -788,6 +1048,56 @@ export default function ContainerPage({
     window.localStorage.setItem(`container-margin-${id || scope}`, String(parsed));
   }
 
+  function renderProductGroup(group, indentLevel = 0) {
+    const { product, kits, colorVariants, skuVariation, listingType, relatedProducts } = group;
+    return (
+      <Fragment key={product.id}>
+        <ProductRow
+          product={product}
+          margin={margin}
+          fees={marketFees}
+          visibleMarkets={visibleMarkets}
+          hasVariants={kits.length > 0}
+          indentLevel={indentLevel}
+          skuVariation={skuVariation}
+          listingType={listingType}
+          relatedProducts={relatedProducts}
+          allowAddKit={scope === 'container'}
+          onSavePrice={savePrice}
+          onSaveField={saveProductField}
+          onSaveMargin={saveProductMargin}
+          onNotice={onNotice}
+          onDelete={setProductToDelete}
+          onViewImages={setViewingImages}
+          onAddKit={setProductToKit}
+          onCreateAd={createAd}
+        />
+        {kits.map(kit => (
+          <ProductRow
+            key={kit.id}
+            product={kit}
+            margin={margin}
+            fees={marketFees}
+            visibleMarkets={visibleMarkets}
+            isKit
+            indentLevel={indentLevel + 1}
+            listingType={listingType}
+            displayImagePath={product.img_path}
+            displaySecondaryImagePath={product.img_path_secondary}
+            onSavePrice={savePrice}
+            onSaveField={saveProductField}
+            onSaveMargin={saveProductMargin}
+            onNotice={onNotice}
+            onDelete={setProductToDelete}
+            onViewImages={setViewingImages}
+            onCreateAd={createAd}
+          />
+        ))}
+        {colorVariants.map(variant => renderProductGroup(variant, indentLevel + 1))}
+      </Fragment>
+    );
+  }
+
   if (scope === 'container' && loadingContainers) {
     return <PageRoot className="empty-state">Carregando contêiner…</PageRoot>;
   }
@@ -930,43 +1240,7 @@ export default function ContainerPage({
               </tr>
             </thead>
             <tbody>
-              {productGroups.map(({ product, kits }) => (
-                <Fragment key={product.id}>
-                  <ProductRow
-                    product={product}
-                    margin={margin}
-                    fees={marketFees}
-                    visibleMarkets={visibleMarkets}
-                    hasVariants={kits.length > 0}
-                    allowAddKit={scope === 'container'}
-                    onSavePrice={savePrice}
-                    onSaveField={saveProductField}
-                    onSaveMargin={saveProductMargin}
-                    onNotice={onNotice}
-                    onDelete={setProductToDelete}
-                    onViewImages={setViewingImages}
-                    onAddKit={setProductToKit}
-                  />
-                  {kits.map(kit => (
-                    <ProductRow
-                      key={kit.id}
-                      product={kit}
-                      margin={margin}
-                      fees={marketFees}
-                      visibleMarkets={visibleMarkets}
-                      isKit
-                      displayImagePath={product.img_path}
-                      displaySecondaryImagePath={product.img_path_secondary}
-                      onSavePrice={savePrice}
-                      onSaveField={saveProductField}
-                      onSaveMargin={saveProductMargin}
-                      onNotice={onNotice}
-                      onDelete={setProductToDelete}
-                      onViewImages={setViewingImages}
-                    />
-                  ))}
-                </Fragment>
-              ))}
+              {productGroups.map(group => renderProductGroup(group))}
             </tbody>
           </table>
         </div>
