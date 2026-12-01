@@ -226,6 +226,9 @@ h2 { font-size: 21px; }
 .breadcrumb strong { color: var(--text); font-weight: 600; }
 .detail-heading { padding-top: 25px; padding-bottom: 25px; }
 .detail-heading h1 { font-size: 34px; }
+.container-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.container-title-row h1 { margin-bottom: 9px; }
+.container-completion { display: inline-flex; align-items: center; margin-bottom: 9px; padding: 6px 10px; border: 1px solid rgba(145,240,202,.24); border-radius: 999px; color: #a7f2d2; background: rgba(55,155,119,.1); font-size: 12px; font-weight: 700; white-space: nowrap; }
 
 .calculator-toolbar {
   display: flex;
@@ -286,6 +289,9 @@ h2 { font-size: 21px; }
 .products-table tbody tr:hover { background: rgba(255,255,255,.045); }
 .product-name-cell { min-width: 220px; }
 .product-ident { display: flex; align-items: center; gap: 10px; }
+.listing-created-checkbox { display: grid; flex: 0 0 18px; place-items: center; width: 18px; height: 18px; cursor: pointer; }
+.listing-created-checkbox input { width: 16px; height: 16px; margin: 0; accent-color: var(--green); cursor: pointer; }
+.listing-created-checkbox input:disabled { cursor: wait; opacity: .6; }
 .product-ident.kit-ident { padding-left: 17px; }
 .product-ident.kit-ident-deep { padding-left: 34px; }
 .kit-branch { color: #97a89d; font-size: 19px; line-height: 1; }

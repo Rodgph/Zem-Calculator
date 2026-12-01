@@ -78,6 +78,7 @@ function ProductRow({
   listingType = 'simple',
   displayImagePath,
   displaySecondaryImagePath,
+  showListingStatus = false,
   onSavePrice,
   onSaveField,
   onSaveMargin,
@@ -97,6 +98,7 @@ function ProductRow({
   const [editingDescricao, setEditingDescricao] = useState(false);
   const [costDraft, setCostDraft] = useState(formatAmountInput(product.custo));
   const [costDirty, setCostDirty] = useState(false);
+  const [savingListingStatus, setSavingListingStatus] = useState(false);
   const [adImageSelectorOpen, setAdImageSelectorOpen] = useState(false);
   const [adImageSelectorAnchor, setAdImageSelectorAnchor] = useState(null);
   const [adImageSelectorPosition, setAdImageSelectorPosition] = useState(null);
@@ -305,6 +307,25 @@ function ProductRow({
       <td className="product-name-cell">
         <div className={`product-ident${indentLevel === 1 ? ' kit-ident' : ''}${indentLevel > 1 ? ' kit-ident-deep' : ''}`}>
           {indentLevel > 0 && <span className="kit-branch" aria-hidden="true">↳</span>}
+          {showListingStatus && (
+            <label className="listing-created-checkbox" title="Marcar se o anúncio deste item já foi criado">
+              <input
+                type="checkbox"
+                checked={Boolean(product.listing_created)}
+                disabled={savingListingStatus}
+                onChange={async event => {
+                  const listingCreated = event.currentTarget.checked;
+                  setSavingListingStatus(true);
+                  try {
+                    await onSaveField(product, 'listing_created', listingCreated);
+                  } finally {
+                    setSavingListingStatus(false);
+                  }
+                }}
+                aria-label={`Anúncio criado para ${product.nome || product.sku}`}
+              />
+            </label>
+          )}
           {thumbnailImagePath ? (
             <button
               className="image-preview-button"
@@ -916,6 +937,10 @@ export default function ContainerPage({
   }, [codeOrder, filter, products, scope, skuPrefix, skuVariations]);
   const productCount = products.filter(product => !product.parent_product_id).length;
   const kitCount = products.length - productCount;
+  const createdListingCount = products.filter(product => product.listing_created).length;
+  const containerCompletion = products.length
+    ? Math.round((createdListingCount / products.length) * 100)
+    : 0;
 
   async function createAd(product, values, relatedProducts = [], skuVariation = null) {
     if (!Array.isArray(values.referenceImages) || !values.referenceImages.length) {
@@ -1033,14 +1058,23 @@ export default function ContainerPage({
   async function saveProductField(product, field, value) {
     const { error } = await supabase.from('products').update({ [field]: value }).eq('id', product.id);
     if (error) {
-      const fieldName = { nome: 'o nome', sku: 'o SKU', custo: 'o custo', descricao: 'a descrição' }[field] || field;
+      const fieldName = {
+        nome: 'o nome',
+        sku: 'o SKU',
+        custo: 'o custo',
+        descricao: 'a descrição',
+        listing_created: 'o status de anúncio',
+      }[field] || field;
       onNotice(`Não foi possível salvar ${fieldName}: ${error.message}`, 'error');
       return false;
     }
     setProducts(current => current
       .map(item => item.id === product.id ? { ...item, [field]: value } : item)
       .sort((a, b) => String(a.sku).localeCompare(String(b.sku))));
-    onNotice(`${{ nome: 'Nome', sku: 'SKU', custo: 'Custo', descricao: 'Descrição' }[field] || field} atualizado.`);
+    const successMessage = field === 'listing_created'
+      ? (value ? 'Item marcado como anúncio criado.' : 'Marcação de anúncio removida.')
+      : `${{ nome: 'Nome', sku: 'SKU', custo: 'Custo', descricao: 'Descrição' }[field] || field} atualizado.`;
+    onNotice(successMessage);
     return true;
   }
 
@@ -1283,6 +1317,7 @@ export default function ContainerPage({
           onViewImages={setViewingImages}
           onAddKit={setProductToKit}
           onCreateAd={createAd}
+          showListingStatus={scope === 'container'}
         />
         {kits.map(kit => (
           <ProductRow
@@ -1303,6 +1338,7 @@ export default function ContainerPage({
             onDelete={setProductToDelete}
             onViewImages={setViewingImages}
             onCreateAd={createAd}
+            showListingStatus={scope === 'container'}
           />
         ))}
         {colorVariants.map(variant => renderProductGroup(variant, indentLevel + 1))}
@@ -1331,11 +1367,23 @@ export default function ContainerPage({
       <section className="page-heading detail-heading">
         <div>
           <p className="eyebrow">{scope === 'container' ? 'Contêiner' : 'Catálogo da empresa'}</p>
-          <h1>
-            {scope === 'container'
-              ? container.nome
-              : scope === 'unassigned' ? 'Sem contêiner' : 'Produtos'}
-          </h1>
+          <div className="container-title-row">
+            <h1>
+              {scope === 'container'
+                ? container.nome
+                : scope === 'unassigned' ? 'Sem contêiner' : 'Produtos'}
+            </h1>
+            {scope === 'container' && (
+              <span
+                className="container-completion"
+                title={`${createdListingCount} de ${products.length} itens marcados como criados`}
+                aria-label={`Conclusão do contêiner: ${containerCompletion}% (${createdListingCount} de ${products.length} itens)`}
+                role="status"
+              >
+                {containerCompletion}% concluído
+              </span>
+            )}
+          </div>
           <p className="muted">
             {scope === 'container'
               ? `${productCount} ${productCount === 1 ? 'produto' : 'produtos'}${kitCount > 0 ? ` · ${kitCount} ${kitCount === 1 ? 'kit' : 'kits'}` : ''}`
