@@ -950,7 +950,10 @@ export default function ContainerPage({
     if (scope !== 'container') {
       const groups = [];
       const handledColorFamilies = new Set();
-      sortedProducts.forEach(product => {
+      const productsToShow = scope === 'all'
+        ? sortedProducts.filter(product => product.parent_product_id == null)
+        : sortedProducts;
+      productsToShow.forEach(product => {
         const rootId = colorRootByProductId.get(String(product.id));
         if (!rootId) {
           if (matches(product)) {
