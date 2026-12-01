@@ -1,7 +1,18 @@
 {
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "redirects": [
+    {
+      "source": "/produtos/",
+      "destination": "/produtos",
+      "permanent": true
+    }
+  ],
   "rewrites": [
+    {
+      "source": "/produtos/:path*",
+      "destination": "/"
+    },
     {
       "source": "/containers/:path*",
       "destination": "/"

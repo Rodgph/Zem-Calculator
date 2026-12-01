@@ -156,17 +156,6 @@ function ProductRow({
       const anchorRect = adImageSelectorAnchor.getBoundingClientRect();
       const margin = 12;
       const gap = 8;
-      const availableHeight = Math.max(0, anchorRect.top - margin - gap);
-      panel.dataset.compact = String(availableHeight < 560);
-      panel.style.setProperty('--ad-image-crop-stage-height', '330px');
-      let panelHeight = panel.getBoundingClientRect().height;
-      let cropStageHeight = Math.min(330, Math.max(0, 330 - panelHeight + availableHeight));
-      panel.style.setProperty('--ad-image-crop-stage-height', `${cropStageHeight}px`);
-      panelHeight = panel.getBoundingClientRect().height;
-      if (panelHeight > availableHeight) {
-        cropStageHeight = Math.max(0, cropStageHeight - panelHeight + availableHeight);
-        panel.style.setProperty('--ad-image-crop-stage-height', `${cropStageHeight}px`);
-      }
       const panelRect = panel.getBoundingClientRect();
       const left = Math.max(
         margin,

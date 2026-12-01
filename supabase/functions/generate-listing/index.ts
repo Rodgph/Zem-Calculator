@@ -1,8 +1,5 @@
-import { Image } from 'npm:imagescript@4.2.1';
-
 const OPENAI_API = 'https://api.openai.com/v1';
 const IMAGE_BUCKET = 'produtos';
-const LISTING_IMAGE_SIZE = 500;
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
@@ -749,23 +746,6 @@ async function generateAndStoreImage(prompt: unknown, imageUrls: string[]) {
   }
 
   const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
-  let normalizedBytes: Uint8Array;
-  try {
-    const generatedImage = await Image.decode(bytes);
-    const normalizedImage = generatedImage.resize({
-      width: LISTING_IMAGE_SIZE,
-      height: LISTING_IMAGE_SIZE,
-      fit: 'contain',
-      background: 0xffffffff,
-    });
-    normalizedBytes = await normalizedImage.encodeJPEG({
-      quality: 85,
-      background: 0xffffffff,
-    });
-  } catch {
-    throw new FunctionError(502, 'Could not normalize the generated image to 500x500 pixels.');
-  }
-
   const imagePath = `ai-listings/${crypto.randomUUID()}.jpg`;
   const supabaseUrl = requiredEnv('SUPABASE_URL');
   const serviceRoleKey = getStorageSecretKey();
@@ -778,7 +758,7 @@ async function generateAndStoreImage(prompt: unknown, imageUrls: string[]) {
       'Content-Type': 'image/jpeg',
       'x-upsert': 'false',
     },
-    body: normalizedBytes,
+    body: bytes,
   });
   if (!upload.ok) {
     const body = await upload.json().catch(() => null);
