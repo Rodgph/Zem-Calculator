@@ -6,7 +6,7 @@ Se a IA não escolher uma categoria principal para um produto identificado como 
 
 Se nenhuma categoria adequada for encontrada automaticamente, selecione a categoria correta no UpSeller e confirme em **Selecionar**. O preenchimento do anúncio continua após essa confirmação; fechar ou cancelar o seletor interrompe o fluxo.
 
-A IA agora prioriza ramos plausíveis com subcategorias e continua explorando as alternativas disponíveis antes de pedir essa revisão manual. Categorias finais continuam sujeitas ao limite de confiança para evitar confirmar uma opção inadequada.
+Se a primeira decisão for inconclusiva, uma segunda classificação escolhe o ramo de subcategorias mais promissor e a busca continua. Se esse caminho não levar a uma categoria final adequada, a extensão volta e explora outras categorias irmãs antes de pedir a revisão manual. Categorias finais continuam sujeitas ao limite de confiança para evitar confirmar uma opção inadequada.
 
 Quando o catálogo reconhecer uma família de SKUs de cor, a extensão envia essa evidência à Edge Function junto com os produtos relacionados. A IA deve tratar os registros da família como opções concretas do mesmo produto, sem inventar nomes de cores para sufixos de SKU.
 
