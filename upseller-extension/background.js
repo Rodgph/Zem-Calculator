@@ -402,6 +402,9 @@ async function handleCategoryOptions(port, context, message) {
       typeof message.requestId !== 'string'
       || !Array.isArray(message.candidates)
       || !Array.isArray(message.path)
+      || !Array.isArray(message.candidatesHaveChildren)
+      || message.candidatesHaveChildren.length !== message.candidates.length
+      || message.candidatesHaveChildren.some(hasChildren => typeof hasChildren !== 'boolean')
     ) {
       throw new Error('A solicitação de classificação de categoria é inválida.');
     }
@@ -413,6 +416,7 @@ async function handleCategoryOptions(port, context, message) {
       listing: context.listing,
       path: message.path,
       candidates: message.candidates,
+      candidatesHaveChildren: message.candidatesHaveChildren,
     });
     if (
       decision.optionIndex !== null

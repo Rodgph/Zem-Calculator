@@ -443,7 +443,11 @@
     return name?.getAttribute('title')?.trim() || name?.textContent?.trim() || '';
   }
 
-  function requestCategoryChoice(port, path, candidates) {
+  function categoryHasChildren(item) {
+    return Boolean(item.querySelector('.category_name_icon, .icon_right_4'));
+  }
+
+  function requestCategoryChoice(port, path, candidates, candidatesHaveChildren = []) {
     return new Promise((resolve, reject) => {
       const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const timeout = window.setTimeout(() => {
@@ -472,7 +476,13 @@
       port.onMessage.addListener(onMessage);
       port.onDisconnect.addListener(onDisconnect);
       try {
-        port.postMessage({ type: 'category-options', requestId, path, candidates });
+        port.postMessage({
+          type: 'category-options',
+          requestId,
+          path,
+          candidates,
+          candidatesHaveChildren,
+        });
       } catch (error) {
         cleanup();
         reject(error);
@@ -550,8 +560,15 @@
           triedOptions = new Set([previous.selectedName]);
           triedOptionsByDepth.set(parentDepth, triedOptions);
         }
-        const alternatives = previous.candidates.filter(candidate => !triedOptions.has(candidate));
+        const alternativeIndexes = previous.candidates
+          .map((candidate, index) => ({ candidate, index }))
+          .filter(({ candidate }) => !triedOptions.has(candidate))
+          .map(({ index }) => index);
+        const alternatives = alternativeIndexes.map(index => previous.candidates[index]);
         if (!alternatives.length) continue;
+        const alternativesHaveChildren = alternativeIndexes.map(index =>
+          Boolean(previous.candidatesHaveChildren[index]),
+        );
 
         const pathContainsHome = previous.pathBefore.some(part =>
           normalizeCategoryText(part) === 'casa e decoracao',
@@ -564,12 +581,21 @@
         setStatus(faucetToolsIndex >= 0
           ? 'Torneiras não aparece em Banheiros; tentando Ferramentas e Melhorias para a Casa…'
           : `Nenhuma subcategoria adequada em “${previous.selectedName}”; procurando outro caminho…`);
-        const alternativeIndex = faucetToolsIndex >= 0
+        let alternativeIndex = faucetToolsIndex >= 0
           ? faucetToolsIndex
-          : await requestCategoryChoice(port, previous.pathBefore, alternatives);
+          : await requestCategoryChoice(
+            port,
+            previous.pathBefore,
+            alternatives,
+            alternativesHaveChildren,
+          );
         if (alternativeIndex === null) {
-          alternatives.forEach(candidate => triedOptions.add(candidate));
-          continue;
+          alternativeIndex = alternativesHaveChildren.findIndex(Boolean);
+          if (alternativeIndex < 0) {
+            alternatives.forEach(candidate => triedOptions.add(candidate));
+            continue;
+          }
+          setStatus(`A IA continua buscando nas subcategorias de “${alternatives[alternativeIndex]}”…`);
         }
         if (!Number.isInteger(alternativeIndex) || alternativeIndex < 0 || alternativeIndex >= alternatives.length) {
           throw new Error('A IA retornou uma categoria alternativa que não está disponível.');
@@ -583,7 +609,7 @@
         );
         if (!alternativeItem) throw new Error('A categoria alternativa não está mais disponível no UpSeller.');
 
-        const hasChildren = Boolean(alternativeItem.querySelector('.category_name_icon, .icon_right_4'));
+        const hasChildren = categoryHasChildren(alternativeItem);
         const nextColumnIndex = parentDepth + 1;
         const previousNextColumn = findCategoryColumns(modal)[nextColumnIndex] || null;
         const previousSignature = previousNextColumn
@@ -625,11 +651,12 @@
       );
       const items = getCategoryItems(column);
       const candidates = items.map(getCategoryName);
+      const candidatesHaveChildren = items.map(categoryHasChildren);
       if (!candidates.length || candidates.some(candidate => !candidate)) {
         throw new Error('O UpSeller não apresentou opções de categoria válidas.');
       }
 
-      let optionIndex = await requestCategoryChoice(port, path, candidates);
+      let optionIndex = await requestCategoryChoice(port, path, candidates, candidatesHaveChildren);
       if (optionIndex === null) {
         const fallbackIndex = depth === 0 ? getRootCategoryFallbackIndex(candidates, product) : -1;
         if (fallbackIndex >= 0) {
@@ -652,6 +679,7 @@
       categoryHistory[depth] = {
         pathBefore: [...path],
         candidates,
+        candidatesHaveChildren,
         selectedName,
       };
       let triedOptions = triedOptionsByDepth.get(depth);
@@ -662,7 +690,7 @@
       triedOptions.add(selectedName);
       path.push(candidates[optionIndex]);
       setStatus(`Categoria do bloco ${depth + 1}: ${selectedName}`);
-      const hasChildren = Boolean(selectedItem.querySelector('.category_name_icon, .icon_right_4'));
+      const hasChildren = categoryHasChildren(selectedItem);
       const nextColumnIndex = columnIndex + 1;
       const previousNextColumn = findCategoryColumns(modal)[nextColumnIndex] || null;
       const previousSignature = previousNextColumn
