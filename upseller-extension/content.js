@@ -1954,14 +1954,14 @@
               await selectListingType(message.listingMode);
               await fillListingFields(message.title, message.description, message.sku);
               setPanelStatus('Título, descrição e SKU preenchidos. Selecionando categoria…');
-              await selectListingCategory(port, setPanelStatus, {
+              const categorySelection = await selectListingCategory(port, setPanelStatus, {
                 title: message.title,
                 description: message.description,
               });
               setPanelStatus('Categoria confirmada. Selecionando a primeira promoção…');
               await selectFirstPromotion();
               await fillSalesZeroFields();
-              port.postMessage({ type: 'category-complete', path: categoryPath });
+              port.postMessage({ type: 'category-complete', path: categorySelection.path });
               setPanelStatus('Primeira promoção selecionada. Preenchendo preço e envio enquanto as imagens são geradas…');
             } catch (error) {
               const errorMessage = error.message || 'Não foi possível concluir o formulário.';
