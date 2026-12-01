@@ -93,6 +93,14 @@ function validateProduct(product) {
     || !Array.isArray(product.images)
     || product.images.length < 1
     || product.images.length > 2
+    || (product.temporaryImagePaths !== undefined
+      && (!Array.isArray(product.temporaryImagePaths)
+        || product.temporaryImagePaths.length > 2
+        || product.temporaryImagePaths.length !== product.images.length
+        || product.temporaryImagePaths.some(path =>
+          typeof path !== 'string'
+          || !/^ai-listing-references\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$/i.test(path),
+        )))
     || (product.relatedProducts !== undefined
       && (!Array.isArray(product.relatedProducts)
         || product.relatedProducts.length < 1
@@ -163,9 +171,16 @@ function isValidShippingDetails(details) {
 }
 
 async function runGeneration(port, product, onListing) {
+  let config = null;
+  const temporaryImagePaths = Array.isArray(product?.temporaryImagePaths)
+    ? [...new Set(product.temporaryImagePaths.filter(path =>
+      typeof path === 'string'
+      && /^ai-listing-references\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$/i.test(path),
+    ))]
+    : [];
   try {
+    config = getSupabaseConfig(product);
     validateProduct(product);
-    const config = getSupabaseConfig(product);
     const imageUrls = product.images;
     const productData = {
       title: product.title,
@@ -367,6 +382,17 @@ async function runGeneration(port, product, onListing) {
     post(port, { type: 'complete' });
   } catch (error) {
     post(port, { type: 'error', message: error.message || 'Não foi possível gerar o anúncio.' });
+  } finally {
+    if (config && temporaryImagePaths.length) {
+      try {
+        await invokeGenerator(config, {
+          action: 'cleanup-reference-images',
+          paths: temporaryImagePaths,
+        });
+      } catch (error) {
+        console.warn('[upseller-bridge] Could not remove temporary reference crops.', error);
+      }
+    }
   }
 }
 

@@ -383,6 +383,7 @@ async function analyzeProduct(product: Record<string, unknown>) {
     'Estime o peso bruto do pacote e as dimensões da embalagem para envio com valores plausíveis e conservadores, usando somente o produto visível e os dados disponíveis. Peso em kg; largura, comprimento e altura em cm. Esses valores são estimativas para revisão humana.',
     'Crie exatamente nove prompts em inglês para nove imagens promocionais distintas do mesmo produto.',
     'Preserve formato, cor, identidade e detalhes do produto mostrado nas referências; não adicione texto, logotipos ou marcas-d’água.',
+    'As imagens de referência servem somente para identificar o produto vendido. Mostre o produto, nunca caixas de importação, caixas de transporte, sacos de carga, etiquetas, códigos de barras, escrita chinesa, depósitos ou embalagens. Não reproduza objetos de embalagem visíveis nas referências; em imagens de catálogo, use fundo limpo e mantenha o produto isolado.',
     `Nome atual: ${product.title}`,
     `Descrição existente: ${product.description || 'Não informada'}`,
     `SKU: ${product.sku || 'Não informado'}`,
@@ -713,9 +714,14 @@ async function generateAndStoreImage(prompt: unknown, imageUrls: string[]) {
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 32000) {
     throw new FunctionError(400, 'Image prompt is invalid.');
   }
+  const productOnlyInstruction = [
+    'Mandatory product-only rule: the item for sale is the only subject to reproduce from the reference photos.',
+    'Do not show shipping cartons, import boxes, freight bags, labels, barcodes, Chinese writing, warehouse scenes, or product packaging, even if they appear in a reference photo.',
+    'Do not copy text, logos, or marks from packaging. For a catalog image, isolate the product on a clean background.',
+  ].join(' ');
   const result = await openAiRequest('/images/edits', {
     model: 'gpt-image-2',
-    prompt: prompt.trim(),
+    prompt: `${prompt.trim()}\n\n${productOnlyInstruction}`,
     images: imageUrls.map(image_url => ({ image_url })),
     n: 1,
     size: '1024x1024',
@@ -751,6 +757,36 @@ async function generateAndStoreImage(prompt: unknown, imageUrls: string[]) {
   return `${supabaseUrl}/storage/v1/object/public/${IMAGE_BUCKET}/${imagePath}`;
 }
 
+async function removeTemporaryReferenceImages(value: unknown) {
+  if (!Array.isArray(value) || value.length > 2) {
+    throw new FunctionError(400, 'Temporary reference image paths are invalid.');
+  }
+  const paths = [...new Set(value)];
+  if (paths.some(path =>
+    typeof path !== 'string'
+    || !/^ai-listing-references\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$/i.test(path),
+  )) {
+    throw new FunctionError(400, 'Temporary reference image paths are invalid.');
+  }
+  if (!paths.length) return;
+
+  const supabaseUrl = requiredEnv('SUPABASE_URL');
+  const serviceRoleKey = getStorageSecretKey();
+  const response = await fetch(`${supabaseUrl}/storage/v1/object/${IMAGE_BUCKET}`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${serviceRoleKey}`,
+      apikey: serviceRoleKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ prefixes: paths }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new FunctionError(502, body?.message || `Could not remove temporary reference images (HTTP ${response.status}).`);
+  }
+}
+
 Deno.serve(async request => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (request.method !== 'POST') return respond(405, { error: 'Method not allowed.' });
@@ -774,6 +810,10 @@ Deno.serve(async request => {
       const images = validateImageUrls(input.images);
       const imageUrl = await generateAndStoreImage(input.prompt, images);
       return respond(200, { imageUrl });
+    }
+    if (input.action === 'cleanup-reference-images') {
+      await removeTemporaryReferenceImages(input.paths);
+      return respond(200, { removed: true });
     }
     return respond(400, { error: 'Unknown action.' });
   } catch (error) {

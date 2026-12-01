@@ -1,10 +1,11 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
+import ImageCropSelector from '../components/ImageCropSelector.jsx';
 import ImageViewer from '../components/ImageViewer.jsx';
 import KitFormDialog from '../components/KitFormDialog.jsx';
 import MarketplaceFeesDialog from '../components/MarketplaceFeesDialog.jsx';
-import Modal from '../components/Modal.jsx';
 import ProductFormDialog from '../components/ProductFormDialog.jsx';
 import { supabase, SUPABASE_KEY, SUPABASE_URL } from '../lib/supabase.js';
 import {
@@ -18,7 +19,7 @@ import {
   getUpsellerPromotionPrice,
   parseAmount,
 } from '../lib/pricing.js';
-import { publicImageUrl, removeImages, uploadImage } from '../lib/images.js';
+import { publicImageUrl, removeImages, uploadImage, uploadReferenceCrop } from '../lib/images.js';
 import {
   compareProductsByCode,
   getSkuVariationMap,
@@ -96,8 +97,34 @@ function ProductRow({
   const [editingDescricao, setEditingDescricao] = useState(false);
   const [costDraft, setCostDraft] = useState(formatAmountInput(product.custo));
   const [costDirty, setCostDirty] = useState(false);
+  const [adImageSelectorOpen, setAdImageSelectorOpen] = useState(false);
+  const [adImageSelectorAnchor, setAdImageSelectorAnchor] = useState(null);
+  const [adImageSelectorPosition, setAdImageSelectorPosition] = useState(null);
+  const [preparingAdImages, setPreparingAdImages] = useState(false);
+  const [selectedAdImages, setSelectedAdImages] = useState({ primary: true, secondary: false });
+  const [adImageCrops, setAdImageCrops] = useState({});
+  const adImageSelectorRef = useRef(null);
+  const closeAdImageSelector = useCallback(() => {
+    setAdImageSelectorOpen(false);
+    setAdImageSelectorAnchor(null);
+    setAdImageSelectorPosition(null);
+  }, []);
   const primaryImagePath = displayImagePath || product.img_path;
   const secondaryImagePath = displaySecondaryImagePath || product.img_path_secondary;
+  const adImageOptions = [
+    {
+      key: 'primary',
+      path: primaryImagePath,
+      label: 'Imagem principal',
+      description: 'Use como referência do produto.',
+    },
+    {
+      key: 'secondary',
+      path: secondaryImagePath,
+      label: 'Imagem secundária',
+      description: 'Pode mostrar caixa, etiqueta ou embalagem.',
+    },
+  ].filter(image => image.path);
   const thumbnailImagePath = primaryImagePath || secondaryImagePath;
   const calculations = useMemo(() => {
     const marginKeys = new Set([...Object.keys(product.margens || {}), ...Object.keys(fees)]);
@@ -115,6 +142,74 @@ function ProductRow({
   }, [fees, margin, product, visibleMarkets]);
   const [percentDraft, setPercentDraft] = useState(formatPercentInput(calculations.shopee.margin));
   const [percentDirty, setPercentDirty] = useState(false);
+
+  useLayoutEffect(() => {
+    if (!adImageSelectorOpen || !adImageSelectorAnchor || !adImageSelectorRef.current) return undefined;
+
+    const updatePosition = () => {
+      const panel = adImageSelectorRef.current;
+      if (!panel || !adImageSelectorAnchor.isConnected) {
+        closeAdImageSelector();
+        return;
+      }
+
+      const anchorRect = adImageSelectorAnchor.getBoundingClientRect();
+      const margin = 12;
+      const gap = 8;
+      const availableHeight = Math.max(0, anchorRect.top - margin - gap);
+      panel.dataset.compact = String(availableHeight < 560);
+      panel.style.setProperty('--ad-image-crop-stage-height', '330px');
+      let panelHeight = panel.getBoundingClientRect().height;
+      let cropStageHeight = Math.min(330, Math.max(0, 330 - panelHeight + availableHeight));
+      panel.style.setProperty('--ad-image-crop-stage-height', `${cropStageHeight}px`);
+      panelHeight = panel.getBoundingClientRect().height;
+      if (panelHeight > availableHeight) {
+        cropStageHeight = Math.max(0, cropStageHeight - panelHeight + availableHeight);
+        panel.style.setProperty('--ad-image-crop-stage-height', `${cropStageHeight}px`);
+      }
+      const panelRect = panel.getBoundingClientRect();
+      const left = Math.max(
+        margin,
+        Math.min(anchorRect.right - panelRect.width, window.innerWidth - panelRect.width - margin),
+      );
+      const top = Math.max(margin, anchorRect.top - panelRect.height - gap);
+
+      setAdImageSelectorPosition(current => (
+        current?.left === left && current?.top === top ? current : { left, top }
+      ));
+    };
+
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [adImageSelectorAnchor, adImageSelectorOpen, closeAdImageSelector]);
+
+  useEffect(() => {
+    if (!adImageSelectorOpen) return undefined;
+
+    const handlePointerDown = event => {
+      if (
+        !adImageSelectorRef.current?.contains(event.target)
+        && !adImageSelectorAnchor?.contains(event.target)
+      ) {
+        closeAdImageSelector();
+      }
+    };
+    const handleKeyDown = event => {
+      if (event.key === 'Escape') closeAdImageSelector();
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [adImageSelectorAnchor, adImageSelectorOpen, closeAdImageSelector]);
 
   useEffect(() => {
     setPriceDraft(formatAmountInput(product.shopee));
@@ -409,17 +504,122 @@ function ProductRow({
         <button
           className="icon-button ad-create-button"
           type="button"
-          onClick={() => onCreateAd(product, {
-            title: nameDraft.trim() || product.nome || '',
-            description: descricaoDraft.trim(),
-            price: parseAmount(priceDraft) ?? calculations.shopee.price,
-            images: [primaryImagePath, secondaryImagePath].filter(Boolean).map(publicImageUrl),
-          }, relatedProducts, skuVariation)}
+          onClick={event => {
+            setSelectedAdImages({
+              primary: Boolean(primaryImagePath),
+              secondary: !primaryImagePath && Boolean(secondaryImagePath),
+            });
+            setAdImageCrops({});
+            setAdImageSelectorAnchor(event.currentTarget);
+            setAdImageSelectorPosition(null);
+            setAdImageSelectorOpen(true);
+          }}
           aria-label={`Criar anúncio com IA para ${product.nome || product.sku}`}
           title="Criar anúncio com IA"
         >
           <span aria-hidden="true">🤖</span>
         </button>
+        {adImageSelectorOpen && (
+          createPortal(
+            <section
+              className="ad-image-selector-popover"
+              ref={adImageSelectorRef}
+              role="dialog"
+              aria-modal="false"
+              aria-labelledby="ad-image-selector-title"
+              style={{
+                left: adImageSelectorPosition?.left ?? 0,
+                top: adImageSelectorPosition?.top ?? 0,
+                visibility: adImageSelectorPosition ? 'visible' : 'hidden',
+              }}
+            >
+              <header className="ad-image-selector-header">
+                <h2 id="ad-image-selector-title">Escolha as fotos do produto</h2>
+                <button
+                  className="icon-button"
+                  type="button"
+                  onClick={closeAdImageSelector}
+                  aria-label="Fechar seleção de fotos"
+                >
+                  ×
+                </button>
+              </header>
+              <p className="muted ad-image-selector-hint">
+                Marque a foto e arraste uma caixa dentro dela para recortar somente o produto.
+                O que ficar fora da caixa não será enviado como referência.
+              </p>
+              <div className="ad-image-selector-grid">
+                {adImageOptions.map(image => {
+                  const checked = Boolean(selectedAdImages[image.key]);
+                  return (
+                    <section
+                      className={`ad-image-option${checked ? ' selected' : ''}`}
+                      key={image.key}
+                    >
+                      <label className="ad-image-option-heading">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={event => setSelectedAdImages(current => ({
+                            ...current,
+                            [image.key]: event.target.checked,
+                          }))}
+                        />
+                        <span className="ad-image-option-title">{image.label}</span>
+                        <small>{image.description}</small>
+                      </label>
+                      <ImageCropSelector
+                        src={publicImageUrl(image.path)}
+                        alt={image.label}
+                        onCrop={blob => setAdImageCrops(current => ({
+                          ...current,
+                          [image.key]: blob,
+                        }))}
+                      />
+                    </section>
+                  );
+                })}
+              </div>
+              <div className="modal-actions">
+                <button
+                  className="btn ghost"
+                  type="button"
+                  disabled={preparingAdImages}
+                  onClick={closeAdImageSelector}
+                >
+                  Cancelar
+                </button>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={preparingAdImages || !adImageOptions.some(image =>
+                    selectedAdImages[image.key] && adImageCrops[image.key],
+                  )}
+                  onClick={async () => {
+                    const referenceImages = adImageOptions
+                      .filter(image => selectedAdImages[image.key])
+                      .map(image => adImageCrops[image.key]);
+                    setPreparingAdImages(true);
+                    try {
+                      const opened = await onCreateAd(product, {
+                        title: nameDraft.trim() || product.nome || '',
+                        description: descricaoDraft.trim(),
+                        price: parseAmount(priceDraft) ?? calculations.shopee.price,
+                        referenceImages,
+                      }, relatedProducts, skuVariation);
+                      if (opened) closeAdImageSelector();
+                    } finally {
+                      setPreparingAdImages(false);
+                    }
+                  }}
+                >
+                  {preparingAdImages ? 'Preparando recortes…' : 'Confirmar seleção'}
+                </button>
+              </div>
+            </section>,
+            document.body,
+          )
+        )}
         {allowAddKit && !isKit && (
           <button className="icon-button add-kit-button" type="button" onClick={() => onAddKit(product)} aria-label={`Criar kit de ${product.nome || product.sku}`}>
             +
@@ -728,14 +928,14 @@ export default function ContainerPage({
   const productCount = products.filter(product => !product.parent_product_id).length;
   const kitCount = products.length - productCount;
 
-  function createAd(product, values, relatedProducts = [], skuVariation = null) {
-    if (!values.images.length) {
-      onNotice('Adicione ao menos uma imagem ao produto antes de criar o anúncio.', 'error');
-      return;
+  async function createAd(product, values, relatedProducts = [], skuVariation = null) {
+    if (!Array.isArray(values.referenceImages) || !values.referenceImages.length) {
+      onNotice('Selecione pelo menos uma área da imagem que mostre o produto.', 'error');
+      return false;
     }
     if (!Number.isFinite(values.price) || values.price <= 0) {
       onNotice('Informe um preço de venda Shopee válido antes de criar o anúncio.', 'error');
-      return;
+      return false;
     }
 
     const listingPrice = getUpsellerListingPrice(values.price);
@@ -749,7 +949,7 @@ export default function ContainerPage({
       || promotionPrice > 999999.99
     ) {
       onNotice('O preço calculado para o anúncio está fora do limite aceito pelo UpSeller.', 'error');
-      return;
+      return false;
     }
 
     const relatedProductMap = new Map([[String(product.id), product]]);
@@ -759,7 +959,7 @@ export default function ContainerPage({
     const candidateProducts = [...relatedProductMap.values()];
     if (candidateProducts.length > 20) {
       onNotice('A família tem mais de 20 opções; reduza a família antes de pedir a classificação por IA.', 'error');
-      return;
+      return false;
     }
     const skuFamily = skuVariation && Array.isArray(skuVariation.members)
       ? {
@@ -769,43 +969,66 @@ export default function ContainerPage({
       }
       : null;
 
-    const payload = {
-      title: values.title,
-      description: values.description,
-      price: values.price,
-      listingPrice,
-      promotionPrice,
-      sku: product.sku || '',
-      images: values.images,
-      skuFamily,
-      relatedProducts: candidateProducts.map(candidate => ({
-        sku: String(candidate.sku || ''),
-        title: String(candidate.nome || candidate.sku || ''),
-        description: String(candidate.descricao || ''),
-        image: candidate.img_path || candidate.img_path_secondary
-          ? publicImageUrl(candidate.img_path || candidate.img_path_secondary)
-          : '',
-        kitQuantity: candidate.parent_product_id != null
-          && candidate.kit_quantity != null
-          && Number.isFinite(Number(candidate.kit_quantity))
-          && Number.isInteger(Number(candidate.kit_quantity))
-          && Number(candidate.kit_quantity) >= 1
-          && Number(candidate.kit_quantity) <= 10000
-          ? Number(candidate.kit_quantity)
-          : null,
-      })),
-      supabaseUrl: SUPABASE_URL,
-      supabaseAnonKey: SUPABASE_KEY,
-    };
-    const url = new URL('https://app.upseller.com/pt/products/shopee/create');
-    url.hash = new URLSearchParams({ 'zem-listing': JSON.stringify(payload) }).toString();
-    const opened = window.open(url.href, '_blank');
-    if (!opened) {
-      onNotice('O navegador bloqueou a nova guia do UpSeller. Permita pop-ups para este site.', 'error');
-      return;
+    const temporaryImagePaths = [];
+    try {
+      const referenceImageUrls = [];
+      for (const referenceImage of values.referenceImages) {
+        const uploaded = await uploadReferenceCrop(referenceImage);
+        temporaryImagePaths.push(uploaded.path);
+        referenceImageUrls.push(uploaded.url);
+      }
+
+      const payload = {
+        title: values.title,
+        description: values.description,
+        price: values.price,
+        listingPrice,
+        promotionPrice,
+        sku: product.sku || '',
+        images: referenceImageUrls,
+        temporaryImagePaths,
+        skuFamily,
+        relatedProducts: candidateProducts.map(candidate => ({
+          sku: String(candidate.sku || ''),
+          title: String(candidate.nome || candidate.sku || ''),
+          description: String(candidate.descricao || ''),
+          image: candidate.img_path || candidate.img_path_secondary
+            ? publicImageUrl(candidate.img_path || candidate.img_path_secondary)
+            : '',
+          kitQuantity: candidate.parent_product_id != null
+            && candidate.kit_quantity != null
+            && Number.isFinite(Number(candidate.kit_quantity))
+            && Number.isInteger(Number(candidate.kit_quantity))
+            && Number(candidate.kit_quantity) >= 1
+            && Number(candidate.kit_quantity) <= 10000
+            ? Number(candidate.kit_quantity)
+            : null,
+        })),
+        supabaseUrl: SUPABASE_URL,
+        supabaseAnonKey: SUPABASE_KEY,
+      };
+      const url = new URL('https://app.upseller.com/pt/products/shopee/create');
+      url.hash = new URLSearchParams({ 'zem-listing': JSON.stringify(payload) }).toString();
+      const opened = window.open(url.href, '_blank');
+      if (!opened) {
+        const cleanupErrors = await removeImages(temporaryImagePaths);
+        const cleanupWarning = cleanupErrors.length
+          ? ` Não consegui remover os recortes temporários: ${cleanupErrors.join('; ')}.`
+          : '';
+        onNotice(`O navegador bloqueou a nova guia do UpSeller. Permita pop-ups para este site.${cleanupWarning}`, 'error');
+        return false;
+      }
+      opened.opener = null;
+      onNotice('UpSeller aberto. A extensão vai gerar o título, a descrição e nove imagens.');
+      return true;
+    } catch (error) {
+      const cleanupErrors = await removeImages(temporaryImagePaths);
+      const cleanupWarning = cleanupErrors.length
+        ? ` Não consegui remover os recortes temporários: ${cleanupErrors.join('; ')}.`
+        : '';
+      onNotice(`${error.message || 'Não consegui preparar as imagens selecionadas.'}${cleanupWarning}`, 'error');
+      return false;
     }
-    opened.opener = null;
-    onNotice('UpSeller aberto. A extensão vai gerar o título, a descrição e nove imagens.');
   }
 
   async function savePrice(product, price) {

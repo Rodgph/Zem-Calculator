@@ -43,6 +43,22 @@ export async function uploadImage(file) {
   return path;
 }
 
+export async function uploadReferenceCrop(blob) {
+  if (!(blob instanceof Blob) || !blob.type.startsWith('image/')) {
+    throw new Error('O recorte selecionado não é uma imagem válida.');
+  }
+  if (blob.size > 8 * 1024 * 1024) {
+    throw new Error('O recorte da imagem deve ter no máximo 8 MB.');
+  }
+
+  const path = `ai-listing-references/${crypto.randomUUID()}.jpg`;
+  const { error } = await supabase.storage
+    .from(IMAGE_BUCKET)
+    .upload(path, blob, { contentType: blob.type });
+  if (error) throw new Error(`Erro ao enviar o recorte da imagem: ${error.message}`);
+  return { path, url: publicImageUrl(path) };
+}
+
 export async function removeImages(paths) {
   const failures = [];
   const uniquePaths = [...new Set(paths.filter(Boolean))];
