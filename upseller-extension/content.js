@@ -2052,15 +2052,57 @@
     showStatus(storeName ? `Loja selecionada: ${storeName}` : 'Primeira loja selecionada.');
   }
 
-  if (window.location.pathname.startsWith('/pt/products/shopee/create')) {
-    const product = readListingPayload();
-    selectFirstStore()
-      .then(() => {
-        if (product) generateListing(product);
-      })
-      .catch(error => {
-        console.error('[Upseller Bridge] Não foi possível selecionar a primeira loja:', error);
-        showStatus(error.message || 'Não foi possível selecionar a primeira loja.', true);
+  let listingBootstrapStarted = false;
+  let storeSelectionAttempted = false;
+  let storeSelectionPromise = null;
+
+  function ensureStoreSelected() {
+    if (!storeSelectionPromise) {
+      storeSelectionPromise = selectFirstStore().catch(error => {
+        storeSelectionPromise = null;
+        throw error;
       });
+    }
+    return storeSelectionPromise;
   }
+
+  function startListingFromLocation() {
+    if (!window.location.pathname.startsWith('/pt/products/shopee/create')) return false;
+
+    const product = readListingPayload();
+    if (!product) {
+      if (!storeSelectionAttempted) {
+        storeSelectionAttempted = true;
+        ensureStoreSelected().catch(error => {
+          console.error('[Upseller Bridge] Não foi possível selecionar a primeira loja:', error);
+          showStatus(error.message || 'Não foi possível selecionar a primeira loja.', true);
+        });
+      }
+      return false;
+    }
+
+    if (listingBootstrapStarted) return true;
+    listingBootstrapStarted = true;
+    showStatus('Anúncio recebido. Selecionando a loja…');
+    ensureStoreSelected()
+      .then(() => generateListing(product))
+      .catch(error => {
+        console.error('[Upseller Bridge] Não foi possível iniciar o anúncio:', error);
+        showStatus(error.message || 'Não foi possível iniciar o anúncio.', true);
+      });
+    return true;
+  }
+
+  startListingFromLocation();
+  window.addEventListener('hashchange', startListingFromLocation);
+  window.addEventListener('popstate', startListingFromLocation);
+  const bootstrapStartedAt = Date.now();
+  const bootstrapInterval = window.setInterval(() => {
+    if (
+      startListingFromLocation()
+      || Date.now() - bootstrapStartedAt >= 30000
+    ) {
+      window.clearInterval(bootstrapInterval);
+    }
+  }, POLL_INTERVAL_MS);
 })();
