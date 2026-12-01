@@ -9,6 +9,15 @@ import MarketplaceFeesDialog from '../components/MarketplaceFeesDialog.jsx';
 import ProductFormDialog from '../components/ProductFormDialog.jsx';
 import { supabase, SUPABASE_KEY, SUPABASE_URL } from '../lib/supabase.js';
 import {
+  createCategoryPredictionRecord,
+  getCachedCategoryPrediction,
+  getCategoryPredictionKey,
+  loadLocalCategoryMap,
+  readStoredCategoryPrediction,
+  requestCategoryPath,
+  saveCategoryPrediction,
+} from '../lib/categoryPredictions.js';
+import {
   DEFAULT_FEES,
   DEFAULT_MARGIN,
   MARKETS,
@@ -30,6 +39,43 @@ const PAGE_SIZE = 500;
 const MARKET_BY_KEY = Object.fromEntries(MARKETS.map(market => [market.key, market]));
 const VISIBLE_MARKETS_STORAGE_KEY = 'visible-marketplace-price-columns';
 const DEFAULT_VISIBLE_MARKETS = ['ml'];
+let categoryRowsObserver;
+const categoryRowCallbacks = new Map();
+
+function observeCategoryRow(element, callback) {
+  if (typeof IntersectionObserver === 'undefined') {
+    callback();
+    return () => {};
+  }
+
+  if (!categoryRowsObserver) {
+    categoryRowsObserver = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (!entry.isIntersecting) return;
+        const onVisible = categoryRowCallbacks.get(entry.target);
+        if (!onVisible) return;
+        categoryRowCallbacks.delete(entry.target);
+        categoryRowsObserver.unobserve(entry.target);
+        onVisible();
+      });
+      if (!categoryRowCallbacks.size) {
+        categoryRowsObserver.disconnect();
+        categoryRowsObserver = null;
+      }
+    }, { rootMargin: '200px 0px' });
+  }
+  categoryRowCallbacks.set(element, callback);
+  categoryRowsObserver.observe(element);
+
+  return () => {
+    categoryRowCallbacks.delete(element);
+    categoryRowsObserver?.unobserve(element);
+    if (!categoryRowCallbacks.size) {
+      categoryRowsObserver?.disconnect();
+      categoryRowsObserver = null;
+    }
+  };
+}
 
 function readVisibleMarkets() {
   try {
@@ -87,6 +133,7 @@ function ProductRow({
   onViewImages,
   onAddKit,
   onCreateAd,
+  onPredictCategory,
   relatedProducts = [],
   allowAddKit = false,
 }) {
@@ -95,7 +142,6 @@ function ProductRow({
   const [skuDraft, setSkuDraft] = useState(product.sku ?? '');
   const [nameDraft, setNameDraft] = useState(product.nome ?? '');
   const [descricaoDraft, setDescricaoDraft] = useState(product.descricao ?? '');
-  const [editingDescricao, setEditingDescricao] = useState(false);
   const [costDraft, setCostDraft] = useState(formatAmountInput(product.custo));
   const [costDirty, setCostDirty] = useState(false);
   const [savingListingStatus, setSavingListingStatus] = useState(false);
@@ -106,6 +152,7 @@ function ProductRow({
   const [selectedAdImages, setSelectedAdImages] = useState({ primary: true, secondary: false });
   const [adImageCrops, setAdImageCrops] = useState({});
   const adImageSelectorRef = useRef(null);
+  const categoryRowRef = useRef(null);
   const closeAdImageSelector = useCallback(() => {
     setAdImageSelectorOpen(false);
     setAdImageSelectorAnchor(null);
@@ -210,7 +257,6 @@ function ProductRow({
   useEffect(() => setNameDraft(product.nome ?? ''), [product.nome]);
   useEffect(() => {
     setDescricaoDraft(product.descricao ?? '');
-    setEditingDescricao(false);
   }, [product.descricao]);
   useEffect(() => {
     setCostDraft(formatAmountInput(product.custo));
@@ -219,6 +265,32 @@ function ProductRow({
   useEffect(() => {
     if (!percentDirty) setPercentDraft(formatPercentInput(calculations.shopee.margin));
   }, [calculations.shopee.margin, percentDirty]);
+  useEffect(() => {
+    if (
+      isKit
+      || !onPredictCategory
+      || product.probableCategoryPath !== undefined
+      || product.categoryPredictionError
+      || product.categoryPredictionLoading
+    ) return undefined;
+
+    const row = categoryRowRef.current;
+    if (!row) return undefined;
+    return observeCategoryRow(row, () => {
+      void onPredictCategory(product);
+    });
+  }, [
+    isKit,
+    onPredictCategory,
+    product.categoryPredictionError,
+    product.categoryPredictionLoading,
+    product.id,
+    product.img_path,
+    product.img_path_secondary,
+    product.nome,
+    product.descricao,
+    product.probableCategoryPath,
+  ]);
 
   async function saveSku() {
     const sku = skuDraft.trim();
@@ -236,12 +308,6 @@ function ProductRow({
       return;
     }
     if (!await onSaveField(product, 'nome', name)) setNameDraft(product.nome ?? '');
-  }
-
-  async function saveDescricao() {
-    const descricao = descricaoDraft.trim();
-    if (descricao === (product.descricao ?? '')) return;
-    if (!await onSaveField(product, 'descricao', descricao)) setDescricaoDraft(product.descricao ?? '');
   }
 
   async function copyDescricao() {
@@ -303,7 +369,7 @@ function ProductRow({
   }
 
   return (
-    <tr className={indentLevel > 0 ? 'kit-row' : undefined}>
+    <tr ref={categoryRowRef} className={indentLevel > 0 ? 'kit-row' : undefined}>
       <td className="product-name-cell">
         <div className={`product-ident${indentLevel === 1 ? ' kit-ident' : ''}${indentLevel > 1 ? ' kit-ident-deep' : ''}`}>
           {indentLevel > 0 && <span className="kit-branch" aria-hidden="true">↳</span>}
@@ -409,33 +475,44 @@ function ProductRow({
               </small>
             )}
             {!isKit && (
-              <>
-                <button
-                  className="description-edit-button"
-                  type="button"
-                  onClick={() => setEditingDescricao(current => !current)}
-                  aria-label={`${editingDescricao ? 'Fechar edição da' : 'Editar'} descrição de ${product.nome || product.sku}`}
-                >
-                  {editingDescricao ? 'Fechar descrição' : 'Editar descrição'}
-                </button>
-                {editingDescricao && (
-                  <textarea
-                    className="description-editor"
-                    value={descricaoDraft}
-                    onChange={event => setDescricaoDraft(event.target.value)}
-                    onBlur={saveDescricao}
-                    onKeyDown={event => {
-                      if (event.key === 'Enter' && !event.shiftKey) {
-                        event.preventDefault();
-                        event.currentTarget.blur();
-                      }
-                    }}
-                    aria-label={`Descrição do produto ${product.nome || product.sku}`}
-                    rows={2}
-                    placeholder="Descrição das mercadorias"
-                  />
-                )}
-              </>
+              <small
+                className="probable-category"
+                title={[
+                  Array.isArray(product.probableCategoryPath)
+                    ? product.probableCategoryPath.join(' > ')
+                    : '',
+                  product.categoryPredictionError || '',
+                ].filter(Boolean).join('\n')}
+              >
+                <strong>Categoria provável:</strong>{' '}
+                {Array.isArray(product.probableCategoryPath) && product.probableCategoryPath.length
+                  ? `${product.probableCategoryPath.join(' › ')}${product.categoryPredictionError ? ' · não salva no banco' : ''}`
+                  : product.categoryPredictionError
+                    ? `falha no pré-cálculo: ${product.categoryPredictionError}`
+                    : product.categoryPredictionLoading
+                      ? 'calculando antes de abrir o UpSeller…'
+                      : 'aguardando pré-cálculo automático'}
+              </small>
+            )}
+            {product.categoryPredictionReferences?.length > 0 && (
+              <small className="probable-category probable-category-sources">
+                <strong>Anúncios semelhantes:</strong>{' '}
+                {product.categoryPredictionReferences.map((listing, index) => (
+                  <Fragment key={listing.url}>
+                    {index > 0 ? ' · ' : ''}
+                    <a
+                      href={listing.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={listing.title}
+                    >
+                      {listing.title.length > 48
+                        ? `${listing.title.slice(0, 48)}…`
+                        : listing.title}
+                    </a>
+                  </Fragment>
+                ))}
+              </small>
             )}
           </span>
         </div>
@@ -683,6 +760,10 @@ export default function ContainerPage({
   const [feesError, setFeesError] = useState('');
   const [visibleMarkets, setVisibleMarkets] = useState(readVisibleMarkets);
   const [marketToAdd, setMarketToAdd] = useState('');
+  const categoryPredictionQueueRef = useRef([]);
+  const categoryPredictionJobsRef = useRef(new Map());
+  const activeCategoryPredictionsRef = useRef(0);
+  const pumpCategoryPredictionQueueRef = useRef(null);
 
   const loadProducts = useCallback(async () => {
     setLoadingProducts(true);
@@ -703,7 +784,27 @@ export default function ContainerPage({
         if (!data || data.length < PAGE_SIZE) break;
         offset += PAGE_SIZE;
       }
-      setProducts(allProducts);
+      let categoryMapLoaded = false;
+      try {
+        await loadLocalCategoryMap();
+        categoryMapLoaded = true;
+      } catch (error) {
+        console.warn('Não foi possível validar previsões de categoria salvas:', error);
+      }
+      setProducts(allProducts.map(product => {
+        if (!categoryMapLoaded) return product;
+        const prediction = readStoredCategoryPrediction(product);
+        return prediction
+          ? {
+            ...product,
+            probableCategoryPath: prediction.categoryPath,
+            categoryPredictionReferences: prediction.similarListings,
+            categoryPredictionSearchSummary: prediction.similarSearchSummary,
+            categoryPredictionKey: prediction.key,
+            categoryPredictionError: prediction.error,
+          }
+          : product;
+      }));
     } catch (error) {
       setPageError(`Erro ao carregar produtos: ${error.message || String(error)}`);
     } finally {
@@ -942,6 +1043,172 @@ export default function ContainerPage({
     ? Math.round((createdListingCount / products.length) * 100)
     : 0;
 
+  const runCategoryPredictionJob = useCallback(async job => {
+    let result;
+    try {
+      const prediction = await requestCategoryPath(
+        job.title,
+        job.description,
+        job.categoryMap,
+        job.imageUrls,
+      );
+      saveCategoryPrediction(job.key, prediction);
+      result = {
+        ...prediction,
+        error: prediction.categoryPath.length
+          ? ''
+          : 'Não foi possível confirmar uma categoria com confiança suficiente.',
+        success: true,
+      };
+    } catch (error) {
+      result = {
+        categoryPath: [],
+        error: error.message || 'Não foi possível calcular a categoria provável.',
+        success: false,
+      };
+    }
+
+    job.resolve(result);
+  }, []);
+
+  const pumpCategoryPredictionQueue = useCallback(() => {
+    while (
+      activeCategoryPredictionsRef.current < 2
+      && categoryPredictionQueueRef.current.length
+    ) {
+      const job = categoryPredictionQueueRef.current.shift();
+      job.status = 'running';
+      activeCategoryPredictionsRef.current += 1;
+      void runCategoryPredictionJob(job).finally(() => {
+        activeCategoryPredictionsRef.current -= 1;
+        categoryPredictionJobsRef.current.delete(job.key);
+        pumpCategoryPredictionQueueRef.current?.();
+      });
+    }
+  }, [runCategoryPredictionJob]);
+  pumpCategoryPredictionQueueRef.current = pumpCategoryPredictionQueue;
+
+  const predictCategoryForProduct = useCallback(async (product, options = {}) => {
+    const title = String(options.title ?? product.nome ?? '').trim();
+    const description = String(options.description ?? product.descricao ?? '').trim();
+    const imagePaths = [product.img_path, product.img_path_secondary].filter(Boolean);
+    const imageUrls = imagePaths.map(publicImageUrl);
+    const updateProduct = (result, key = '') => {
+      setProducts(current => current.map(item => String(item.id) === String(product.id)
+        ? {
+          ...item,
+          categoryPredictionKey: key,
+          probableCategoryPath: result.categoryPath,
+          categoryPredictionReferences: result.similarListings || [],
+          categoryPredictionSearchSummary: result.similarSearchSummary || '',
+          categoryPredictionError: result.error,
+          categoryPredictionLoading: false,
+        }
+        : item));
+    };
+    const persistPrediction = async (result, key) => {
+      const currentImagePaths = [product.img_path, product.img_path_secondary].filter(Boolean);
+      const matchesProduct = title === String(product.nome ?? '').trim()
+        && description === String(product.descricao ?? '').trim()
+        && imagePaths.length === currentImagePaths.length
+        && imagePaths.every((path, index) => path === currentImagePaths[index]);
+      if (!result.success || !product.id || !matchesProduct) {
+        updateProduct(result, key);
+        return result;
+      }
+
+      try {
+        const categoryPrediction = createCategoryPredictionRecord(
+          title,
+          description,
+          result,
+          imagePaths,
+        );
+        const { error } = await supabase
+          .from('products')
+          .update({ category_prediction: categoryPrediction })
+          .eq('id', product.id);
+        if (error) throw error;
+        updateProduct(result, key);
+        return result;
+      } catch (error) {
+        const failedSave = {
+          ...result,
+          error: `Categoria calculada, mas não salva no banco: ${error.message || String(error)}`,
+        };
+        updateProduct(failedSave, key);
+        return failedSave;
+      }
+    };
+
+    if (!title) {
+      const result = {
+        categoryPath: [],
+        error: 'O produto não tem nome para classificar.',
+        success: false,
+      };
+      updateProduct(result);
+      return result;
+    }
+
+    try {
+      const categoryMap = await loadLocalCategoryMap();
+      const key = getCategoryPredictionKey(title, description, imagePaths);
+      const cached = getCachedCategoryPrediction(key);
+      if (cached) {
+        return persistPrediction(cached, key);
+      }
+
+      let job = categoryPredictionJobsRef.current.get(key);
+      if (!job) {
+        let resolve;
+        const promise = new Promise(resolvePromise => {
+          resolve = resolvePromise;
+        });
+        job = {
+          key,
+          title,
+          description,
+          categoryMap,
+          imageUrls,
+          productId: product.id,
+          promise,
+          resolve,
+          status: 'queued',
+        };
+        categoryPredictionJobsRef.current.set(key, job);
+        if (options.priority) categoryPredictionQueueRef.current.unshift(job);
+        else categoryPredictionQueueRef.current.push(job);
+      } else if (options.priority && job.status === 'queued') {
+        const queuedIndex = categoryPredictionQueueRef.current.indexOf(job);
+        if (queuedIndex >= 0) {
+          categoryPredictionQueueRef.current.splice(queuedIndex, 1);
+          categoryPredictionQueueRef.current.unshift(job);
+        }
+      }
+
+      setProducts(current => current.map(item => String(item.id) === String(product.id)
+        ? {
+          ...item,
+          categoryPredictionKey: key,
+          categoryPredictionLoading: true,
+          categoryPredictionError: '',
+        }
+        : item));
+      pumpCategoryPredictionQueueRef.current?.();
+      const result = await job.promise;
+      return persistPrediction(result, key);
+    } catch (error) {
+      const result = {
+        categoryPath: [],
+        error: error.message || 'Não foi possível calcular a categoria provável.',
+        success: false,
+      };
+      updateProduct(result);
+      return result;
+    }
+  }, []);
+
   async function createAd(product, values, relatedProducts = [], skuVariation = null) {
     if (!Array.isArray(values.referenceImages) || !values.referenceImages.length) {
       onNotice('Selecione pelo menos uma área da imagem que mostre o produto.', 'error');
@@ -983,8 +1250,59 @@ export default function ContainerPage({
       }
       : null;
 
+    const opened = window.open('about:blank', '_blank');
+    if (!opened) {
+      onNotice('O navegador bloqueou a nova guia do UpSeller. Permita pop-ups para este site.', 'error');
+      return false;
+    }
+    opened.opener = null;
+
     const temporaryImagePaths = [];
     try {
+      let preferredCategoryPath = [];
+      let categoryPredictionError = '';
+      let categoryPredictionReferences = [];
+      let categoryPredictionSearchSummary = '';
+      try {
+        const productTitle = values.title.trim() || product.nome || '';
+        const productDescription = values.description.trim() || product.descricao || '';
+        onNotice('Aguardando o cálculo da categoria antes de abrir o UpSeller…');
+        const prediction = await predictCategoryForProduct(product, {
+          title: productTitle,
+          description: productDescription,
+          priority: true,
+        });
+        preferredCategoryPath = prediction.categoryPath;
+        categoryPredictionReferences = prediction.similarListings || [];
+        categoryPredictionSearchSummary = prediction.similarSearchSummary || '';
+        categoryPredictionError = prediction.error;
+        if (preferredCategoryPath.length && categoryPredictionError) {
+          onNotice(categoryPredictionError, 'error');
+        } else if (!preferredCategoryPath.length) {
+          if (categoryPredictionError) {
+            onNotice(
+              `Não foi possível calcular a categoria antes de abrir; o UpSeller fará a busca normal. ${categoryPredictionError}`,
+              'error',
+            );
+          } else {
+            onNotice('Não achei uma categoria provável; o UpSeller fará a busca normal.');
+          }
+        }
+      } catch (error) {
+        categoryPredictionError = error.message || 'Não foi possível calcular a categoria provável.';
+        onNotice(`Pré-classificação indisponível: ${categoryPredictionError} A busca seguirá no UpSeller.`, 'error');
+      }
+      setProducts(current => current.map(item => item.id === product.id
+        ? {
+          ...item,
+          probableCategoryPath: preferredCategoryPath,
+          categoryPredictionReferences,
+          categoryPredictionSearchSummary,
+          categoryPredictionError,
+          categoryPredictionLoading: false,
+        }
+        : item));
+
       const referenceImageUrls = [];
       for (const referenceImage of values.referenceImages) {
         const uploaded = await uploadReferenceCrop(referenceImage);
@@ -999,6 +1317,7 @@ export default function ContainerPage({
         listingPrice,
         promotionPrice,
         sku: product.sku || '',
+        preferredCategoryPath,
         images: referenceImageUrls,
         temporaryImagePaths,
         skuFamily,
@@ -1023,19 +1342,14 @@ export default function ContainerPage({
       };
       const url = new URL('https://app.upseller.com/pt/products/shopee/create');
       url.hash = new URLSearchParams({ 'zem-listing': JSON.stringify(payload) }).toString();
-      const opened = window.open(url.href, '_blank');
-      if (!opened) {
-        const cleanupErrors = await removeImages(temporaryImagePaths);
-        const cleanupWarning = cleanupErrors.length
-          ? ` Não consegui remover os recortes temporários: ${cleanupErrors.join('; ')}.`
-          : '';
-        onNotice(`O navegador bloqueou a nova guia do UpSeller. Permita pop-ups para este site.${cleanupWarning}`, 'error');
-        return false;
-      }
-      opened.opener = null;
-      onNotice('UpSeller aberto. A extensão vai gerar o título, a descrição e nove imagens.');
+      opened.location.replace(url.href);
+      const categoryMessage = preferredCategoryPath.length
+        ? `Categoria provável: ${preferredCategoryPath.join(' > ')}.`
+        : 'A categoria será classificada diretamente nas opções do UpSeller.';
+      onNotice(`UpSeller aberto. ${categoryMessage} Gerando título, descrição e nove imagens.`);
       return true;
     } catch (error) {
+      opened.close();
       const cleanupErrors = await removeImages(temporaryImagePaths);
       const cleanupWarning = cleanupErrors.length
         ? ` Não consegui remover os recortes temporários: ${cleanupErrors.join('; ')}.`
@@ -1056,7 +1370,10 @@ export default function ContainerPage({
   }
 
   async function saveProductField(product, field, value) {
-    const { error } = await supabase.from('products').update({ [field]: value }).eq('id', product.id);
+    const { error } = await supabase
+      .from('products')
+      .update({ [field]: value })
+      .eq('id', product.id);
     if (error) {
       const fieldName = {
         nome: 'o nome',
@@ -1069,7 +1386,22 @@ export default function ContainerPage({
       return false;
     }
     setProducts(current => current
-      .map(item => item.id === product.id ? { ...item, [field]: value } : item)
+      .map(item => item.id === product.id
+        ? {
+          ...item,
+          [field]: value,
+          ...(field === 'nome' || field === 'descricao'
+            ? {
+              categoryPredictionKey: '',
+              probableCategoryPath: undefined,
+              categoryPredictionReferences: [],
+              categoryPredictionSearchSummary: '',
+              categoryPredictionError: '',
+              categoryPredictionLoading: false,
+            }
+            : {}),
+        }
+        : item)
       .sort((a, b) => String(a.sku).localeCompare(String(b.sku))));
     const successMessage = field === 'listing_created'
       ? (value ? 'Item marcado como anúncio criado.' : 'Marcação de anúncio removida.')
@@ -1317,6 +1649,7 @@ export default function ContainerPage({
           onViewImages={setViewingImages}
           onAddKit={setProductToKit}
           onCreateAd={createAd}
+          onPredictCategory={predictCategoryForProduct}
           showListingStatus={scope === 'container'}
         />
         {kits.map(kit => (
@@ -1338,6 +1671,7 @@ export default function ContainerPage({
             onDelete={setProductToDelete}
             onViewImages={setViewingImages}
             onCreateAd={createAd}
+            onPredictCategory={predictCategoryForProduct}
             showListingStatus={scope === 'container'}
           />
         ))}

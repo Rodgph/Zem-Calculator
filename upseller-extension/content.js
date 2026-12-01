@@ -494,8 +494,10 @@
     return String(value || '')
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
-      .trim()
-      .toLowerCase();
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   function productMentionsFaucet(product) {
@@ -546,6 +548,10 @@
 
   async function selectListingCategory(port, setStatus, product) {
     const modal = await openCategoryModal();
+    const preferredCategoryPath = Array.isArray(product?.preferredCategoryPath)
+      ? product.preferredCategoryPath
+      : [];
+    let followPreferredPath = true;
     let path = [];
     let depth = 0;
     const categoryHistory = [];
@@ -569,7 +575,6 @@
         const alternativesHaveChildren = alternativeIndexes.map(index =>
           Boolean(previous.candidatesHaveChildren[index]),
         );
-
         const pathContainsHome = previous.pathBefore.some(part =>
           normalizeCategoryText(part) === 'casa e decoracao',
         );
@@ -656,7 +661,25 @@
         throw new Error('O UpSeller não apresentou opções de categoria válidas.');
       }
 
-      let optionIndex = await requestCategoryChoice(port, path, candidates, candidatesHaveChildren);
+      const preferredCategory = followPreferredPath ? preferredCategoryPath[depth] : undefined;
+      const preferredIndex = typeof preferredCategory === 'string'
+        ? candidates.findIndex(candidate =>
+          normalizeCategoryText(candidate) === normalizeCategoryText(preferredCategory),
+        )
+        : -1;
+      let optionIndex;
+      if (preferredIndex >= 0) {
+        optionIndex = preferredIndex;
+        setStatus(`Categoria provável: ${[...path, candidates[preferredIndex]].join(' > ')}`);
+      } else {
+        followPreferredPath = false;
+        if (preferredCategory) {
+          setStatus(`A categoria provável “${preferredCategory}” não apareceu nesta lista; procurando a melhor opção…`);
+        } else {
+          setStatus(`Classificando categoria — bloco ${depth + 1}…`);
+        }
+        optionIndex = await requestCategoryChoice(port, path, candidates, candidatesHaveChildren);
+      }
       if (optionIndex === null) {
         const fallbackIndex = depth === 0 ? getRootCategoryFallbackIndex(candidates, product) : -1;
         if (fallbackIndex >= 0) {
@@ -1914,6 +1937,7 @@
                 const categorySelection = await selectListingCategory(port, setPanelStatus, {
                   title: message.title,
                   description: message.description,
+                  preferredCategoryPath: product.preferredCategoryPath || [],
                 });
                 const colorStatus = ['color', 'color_quantity'].includes(message.variationType)
                   ? await configureColorVariants(
@@ -1957,6 +1981,7 @@
               const categorySelection = await selectListingCategory(port, setPanelStatus, {
                 title: message.title,
                 description: message.description,
+                preferredCategoryPath: product.preferredCategoryPath || [],
               });
               setPanelStatus('Categoria confirmada. Selecionando a primeira promoção…');
               await selectFirstPromotion();

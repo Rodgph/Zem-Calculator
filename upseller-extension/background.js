@@ -93,6 +93,12 @@ function validateProduct(product) {
     || !Array.isArray(product.images)
     || product.images.length < 1
     || product.images.length > 2
+    || (product.preferredCategoryPath !== undefined
+      && (!Array.isArray(product.preferredCategoryPath)
+        || product.preferredCategoryPath.length > 6
+        || product.preferredCategoryPath.some(category =>
+          typeof category !== 'string' || !category.trim() || category.length > 200,
+        )))
     || (product.temporaryImagePaths !== undefined
       && (!Array.isArray(product.temporaryImagePaths)
         || product.temporaryImagePaths.length > 2
