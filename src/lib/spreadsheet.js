@@ -1,7 +1,7 @@
 import { parseAmount } from './pricing.js';
 
 const XLSX_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
-const MAX_FILE_SIZE = 100 * 1024 * 1024;
+const MAX_FILE_SIZE = 500 * 1024 * 1024;
 const MAX_PRODUCTS = 5000;
 let xlsxModule;
 let jszipModule;
@@ -115,7 +115,7 @@ async function loadEmbeddedImageLoaders(file, imageIds) {
 }
 
 export async function readContainerFile(file) {
-  if (file.size > MAX_FILE_SIZE) throw new Error('O arquivo deve ter no máximo 100 MB.');
+  if (file.size > MAX_FILE_SIZE) throw new Error('O arquivo deve ter no máximo 500 MB.');
   if (!xlsxModule) xlsxModule = await import(/* @vite-ignore */ XLSX_URL);
 
   const XLSX = xlsxModule;
