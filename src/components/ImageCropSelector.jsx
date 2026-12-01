@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
+const MAX_IMAGE_UPSCALE = 2;
+
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
@@ -21,7 +23,8 @@ export default function ImageCropSelector({ src, alt, onCrop }) {
 
     const scale = Math.min(
       stage.clientWidth / image.naturalWidth,
-      stage.clientHeight / image.naturalHeight
+      stage.clientHeight / image.naturalHeight,
+      MAX_IMAGE_UPSCALE
     );
     const nextSize = {
       width: Math.round(image.naturalWidth * scale),
