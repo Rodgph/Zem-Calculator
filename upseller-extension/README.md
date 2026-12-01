@@ -6,7 +6,7 @@ Se a IA não escolher uma categoria principal para um produto identificado como 
 
 Se nenhuma categoria adequada for encontrada automaticamente, selecione a categoria correta no UpSeller e confirme em **Selecionar**. O preenchimento do anúncio continua após essa confirmação; fechar ou cancelar o seletor interrompe o fluxo.
 
-Se a primeira decisão for inconclusiva, uma segunda classificação escolhe o ramo de subcategorias mais promissor e a busca continua. Se esse caminho não levar a uma categoria final adequada, a extensão volta e explora outras categorias irmãs antes de pedir a revisão manual. Categorias finais precisam de pelo menos 60% de confiança; **Outros** pode ser escolhido como último recurso quando nenhuma opção específica corresponder.
+Se a primeira decisão for inconclusiva, uma segunda classificação escolhe o ramo de subcategorias mais promissor e a busca continua. Se esse caminho não levar a uma categoria final adequada, a extensão volta e explora outras categorias irmãs antes de pedir a revisão manual. Categorias finais precisam de pelo menos 60% de confiança; categorias genéricas só são aceitas depois de explorar alternativas específicas. Pistolas de tinta spray são direcionadas a **Ferramentas e Melhorias para a Casa**, não a **Hobbies e Coleções**.
 
 Quando o catálogo reconhecer uma família de SKUs de cor, a extensão envia essa evidência à Edge Function junto com os produtos relacionados. A IA deve tratar os registros da família como opções concretas do mesmo produto, sem inventar nomes de cores para sufixos de SKU.
 

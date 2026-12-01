@@ -689,6 +689,19 @@ async function classifyCategory(input: Record<string, unknown>) {
     listing.description,
   ].join('\n'));
   const normalizedPath = normalizeVariationEvidence((path as string[]).join(' '));
+  const isPaintSprayer = /\bpistolas?\b/.test(productEvidence)
+    && /\b(tinta|pintura|spray)\b/.test(productEvidence);
+  if (isPaintSprayer && (path as string[]).length === 0) {
+    const toolsRootIndex = options.findIndex(option => {
+      const category = normalizeVariationEvidence(option);
+      return category.includes('ferramentas')
+        && (category.includes('casa') || category.includes('construcao'));
+    });
+    if (toolsRootIndex >= 0) return { optionIndex: toolsRootIndex, confidence: 1 };
+  }
+  if (isPaintSprayer && /\bhobbies\b/.test(normalizedPath)) {
+    return { optionIndex: null, confidence: 0 };
+  }
   if (
     /\btorneiras?\b/.test(productEvidence)
     && /\bbanheiros?\b/.test(normalizedPath)
@@ -704,9 +717,10 @@ async function classifyCategory(input: Record<string, unknown>) {
   const prompt = [
     'Classifique o produto pela sua identidade e função principal, não apenas pelo local onde pode ser usado.',
     'Use o caminho já escolhido para manter a hierarquia e escolha a opção mais específica que corresponda ao produto.',
+    'Uma pistola usada para aplicar tinta spray é uma ferramenta de pintura, não um item de Hobbies e Coleções; priorize Ferramentas e Melhorias para a Casa quando essa categoria existir.',
     'Para uma torneira no caminho de Banheiros, prefira a opção Torneiras quando ela estiver disponível; não escolha um acessório genérico ou Outros nesse caso.',
     'Não confunda um produto usado ao ar livre com equipamento esportivo. Itens domésticos de jardim e irrigação pertencem à área de Casa e Decoração/Jardinagem quando essa opção existir; por exemplo, uma mangueira de jardim é um item de irrigação, não um artigo esportivo.',
-    '“Outros” é um último recurso válido quando nenhuma das opções específicas corresponde ao produto. Não rejeite “Outros” apenas porque existem outras opções na lista.',
+    '“Outros” é somente um último recurso. Se houver opções específicas ou você não tiver certeza de que “Outros” é correto, retorne optionIndex como null.',
     'Quando não houver uma categoria final adequada na lista, continue a busca escolhendo o ramo com subcategorias mais promissor, mesmo que a categoria atual seja ampla. Retorne null somente quando não houver uma opção final adequada nem um ramo plausível para explorar.',
     'Não invente nem traduza nomes: selecione somente um índice da lista fornecida.',
     `Título original: ${product.title}`,
@@ -759,6 +773,17 @@ async function classifyCategory(input: Record<string, unknown>) {
   }
   const selectedHasChildren = branchFlags[decision.optionIndex];
   if (decision.confidence < 0.6 && !(selectedHasChildren && path.length < 5 && decision.confidence >= 0.35)) {
+    const branchIndex = await chooseExploreBranch();
+    return branchIndex === null
+      ? { optionIndex: null, confidence: decision.confidence }
+      : { optionIndex: branchIndex, confidence: 1 };
+  }
+  const selectedCategory = options[decision.optionIndex].trim().toLowerCase();
+  const isGenericFallback = /^(outros?|others?)$/.test(selectedCategory);
+  const hasSpecificAlternatives = options.some((option, index) =>
+    index !== decision.optionIndex && !/^(outros?|others?)$/i.test(option.trim()),
+  );
+  if (isGenericFallback && hasSpecificAlternatives) {
     const branchIndex = await chooseExploreBranch();
     return branchIndex === null
       ? { optionIndex: null, confidence: decision.confidence }
