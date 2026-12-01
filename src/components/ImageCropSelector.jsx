@@ -21,8 +21,7 @@ export default function ImageCropSelector({ src, alt, onCrop }) {
 
     const scale = Math.min(
       stage.clientWidth / image.naturalWidth,
-      stage.clientHeight / image.naturalHeight,
-      1,
+      stage.clientHeight / image.naturalHeight
     );
     const nextSize = {
       width: Math.round(image.naturalWidth * scale),
