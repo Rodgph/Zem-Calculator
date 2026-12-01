@@ -22,6 +22,7 @@
   const WAIT_TIMEOUT_MS = 15000;
   const FIELD_WAIT_TIMEOUT_MS = 45000;
   const CATEGORY_WAIT_TIMEOUT_MS = 30000;
+  const MANUAL_CATEGORY_WAIT_TIMEOUT_MS = 5 * 60 * 1000;
   const IMAGE_LINK_WAIT_TIMEOUT_MS = 15000;
   const POLL_INTERVAL_MS = 200;
   const STATUS_ID = 'upseller-bridge-store-status';
@@ -503,6 +504,36 @@
     return candidates.findIndex(candidate => normalizeCategoryText(candidate) === 'casa e decoracao');
   }
 
+  async function waitForManualCategorySelection(modal, setStatus) {
+    setStatus('Não encontrei uma categoria adequada automaticamente. Escolha a categoria correta no UpSeller e clique em “Selecionar” para continuar.');
+
+    let confirmed = false;
+    let cancelled = false;
+    const handleClick = event => {
+      const button = event.target.closest?.('button');
+      if (!button || !modal.contains(button)) return;
+      const label = (button.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (label === 'selecionar') confirmed = true;
+      if (label === 'cancelar') cancelled = true;
+    };
+
+    document.addEventListener('click', handleClick, true);
+    try {
+      const startedAt = Date.now();
+      while (Date.now() - startedAt < MANUAL_CATEGORY_WAIT_TIMEOUT_MS) {
+        if (!modal.isConnected || !isVisible(modal)) {
+          if (confirmed) return { path: [], manuallySelected: true };
+          if (cancelled) throw new Error('A seleção manual da categoria foi cancelada.');
+          throw new Error('O seletor de categorias foi fechado sem confirmar uma categoria.');
+        }
+        await new Promise(resolve => window.setTimeout(resolve, POLL_INTERVAL_MS));
+      }
+      throw new Error('O tempo para confirmar a categoria manualmente expirou.');
+    } finally {
+      document.removeEventListener('click', handleClick, true);
+    }
+  }
+
   async function selectListingCategory(port, setStatus, product) {
     const modal = await openCategoryModal();
     let path = [];
@@ -607,7 +638,7 @@
         } else {
           const alternative = await tryAlternateBranch(depth);
           if (!alternative) {
-            throw new Error('Não consegui identificar uma categoria adequada neste caminho nem nas alternativas. A seleção ficou aberta para revisão.');
+            return await waitForManualCategorySelection(modal, setStatus);
           }
           if (!alternative.hasChildren) break;
           depth = alternative.nextDepth;
@@ -673,7 +704,7 @@
       'O seletor de categorias não fechou após a confirmação.',
       CATEGORY_WAIT_TIMEOUT_MS,
     );
-    return path;
+    return { path, manuallySelected: false };
   }
 
   async function selectFirstPromotion() {
@@ -1852,7 +1883,7 @@
                 setPanelStatus('Variações detectadas. Preenchendo título e descrição comuns antes da categoria…');
                 await fillListingFields(message.title, message.description, null);
                 setPanelStatus('Dados comuns preenchidos. Selecionando categoria para revelar as opções…');
-                const categoryPath = await selectListingCategory(port, setPanelStatus, {
+                const categorySelection = await selectListingCategory(port, setPanelStatus, {
                   title: message.title,
                   description: message.description,
                 });
@@ -1864,7 +1895,10 @@
                     message.variantColorWarning,
                   )
                   : 'As opções específicas de variação continuam para revisão manual.';
-                setPanelStatus(`Categoria selecionada (${categoryPath.join(' > ')}). ${colorStatus}`);
+                const categoryStatus = categorySelection.manuallySelected
+                  ? 'Categoria selecionada manualmente.'
+                  : `Categoria selecionada (${categorySelection.path.join(' > ')}).`;
+                setPanelStatus(`${categoryStatus} ${colorStatus}`);
                 setPanelStatus('Preenchendo o SKU base e vinculando a primeira sugestão do UpSeller…');
                 await fillVariantBaseSku(message.baseSku || message.sku);
                 setPanelStatus('SKU base vinculado. Associando os SKUs reais às cores das variantes…');
@@ -1892,7 +1926,7 @@
               await selectListingType(message.listingMode);
               await fillListingFields(message.title, message.description, message.sku);
               setPanelStatus('Título, descrição e SKU preenchidos. Selecionando categoria…');
-              const categoryPath = await selectListingCategory(port, setPanelStatus, {
+              await selectListingCategory(port, setPanelStatus, {
                 title: message.title,
                 description: message.description,
               });

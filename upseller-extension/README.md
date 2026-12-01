@@ -4,6 +4,8 @@ Extensão MV3 que seleciona a primeira loja disponível no formulário Shopee do
 
 Se a IA não escolher uma categoria principal para um produto identificado como torneira, a extensão usa **Casa e Decoração** quando essa opção existe e avalia as subcategorias. Se **Banheiros** não tiver uma opção adequada, tenta **Ferramentas e Melhorias para a Casa** quando esse ramo estiver disponível. Para outros produtos, se um ramo não tiver subcategoria adequada, volta pelos níveis já escolhidos e avalia outras categorias irmãs antes de deixar o seletor aberto para revisão.
 
+Se nenhuma categoria adequada for encontrada automaticamente, selecione a categoria correta no UpSeller e confirme em **Selecionar**. O preenchimento do anúncio continua após essa confirmação; fechar ou cancelar o seletor interrompe o fluxo.
+
 Quando o catálogo reconhecer uma família de SKUs de cor, a extensão envia essa evidência à Edge Function junto com os produtos relacionados. A IA deve tratar os registros da família como opções concretas do mesmo produto, sem inventar nomes de cores para sufixos de SKU.
 
 Antes de abrir o UpSeller, o catálogo permite marcar cada foto e desenhar uma caixa em volta do produto. Só os recortes confirmados são usados como referência; os arquivos temporários são removidos depois do fluxo de geração.
