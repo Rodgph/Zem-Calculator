@@ -17,4 +17,5 @@ dist
 /upseller-extension-v0.3.5.zip
 /public/upseller-extension.zip
 /public/upseller-extension-version.json
+/public/shopee-category-map.json
 .env*

@@ -3,6 +3,11 @@ import { useSearchParams } from 'react-router-dom';
 import ContainerPage from './ContainerPage.jsx';
 import { SKU_PREFIXES } from '../lib/sku.js';
 
+const CONTAINER_NAME_COLLATOR = new Intl.Collator('pt-BR', {
+  numeric: true,
+  sensitivity: 'base',
+});
+
 export default function ProductsPage({
   containers,
   loadingContainers,
@@ -15,6 +20,9 @@ export default function ProductsPage({
   const containerFilter = searchParams.get('container') || '';
   const [skuPrefix, setSkuPrefix] = useState('');
   const [codeOrder, setCodeOrder] = useState('asc');
+  const sortedContainers = [...containers].sort((left, right) =>
+    CONTAINER_NAME_COLLATOR.compare(String(left.nome || ''), String(right.nome || '')),
+  );
   const containerId = containerFilter && containerFilter !== 'none' ? containerFilter : null;
   const productScope = containerId ? 'container' : containerFilter === 'none' ? 'unassigned' : 'all';
 
@@ -36,7 +44,7 @@ export default function ProductsPage({
         >
           <option value="">Todos</option>
           <option value="none">Sem contêiner</option>
-          {containers.map(container => (
+          {sortedContainers.map(container => (
             <option key={container.id} value={container.id}>{container.nome}</option>
           ))}
         </select>

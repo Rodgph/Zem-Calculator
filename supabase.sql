@@ -8,6 +8,8 @@ create table if not exists products (
   nome text not null default '',
   custo numeric not null,
   descricao text,
+  category_prediction jsonb,
+  listing_created boolean not null default false,
   img_path text,
   img_path_secondary text,
   margens jsonb not null default '{"tiktok":20,"shopee":20,"ml":20}',

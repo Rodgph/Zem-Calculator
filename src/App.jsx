@@ -4,9 +4,17 @@ import ConfirmDialog from './components/ConfirmDialog.jsx';
 import ImportDialog from './components/ImportDialog.jsx';
 import ProductsPage from './pages/ProductsPage.jsx';
 import { supabase } from './lib/supabase.js';
-import { downloadImageUrl, removeImages, uploadImage } from './lib/images.js';
+import { downloadImageUrl, publicImageUrl, removeImages, uploadImage } from './lib/images.js';
 import { DEFAULT_MARGIN } from './lib/pricing.js';
 import { readContainerFile } from './lib/spreadsheet.js';
+import {
+  createCategoryPredictionRecord,
+  getCachedCategoryPrediction,
+  getCategoryPredictionKey,
+  loadLocalCategoryMap,
+  requestCategoryPath,
+  saveCategoryPrediction,
+} from './lib/categoryPredictions.js';
 
 async function mapWithConcurrency(items, limit, callback) {
   const results = new Array(items.length);
@@ -43,6 +51,16 @@ function isNewerVersion(candidate, current) {
     if (difference) return difference > 0;
   }
   return false;
+}
+
+function isMissingCategoryPredictionColumn(error) {
+  const message = String(error?.message || '').toLocaleLowerCase('pt-BR');
+  return message.includes('category_prediction')
+    && (
+      message.includes('column')
+      || message.includes('schema cache')
+      || message.includes('does not exist')
+    );
 }
 
 function NotFound() {
@@ -204,7 +222,7 @@ export default function App() {
       containerId = container.id;
 
       let completed = 0;
-      const rows = await mapWithConcurrency(imported, 3, async product => {
+      let rows = await mapWithConcurrency(imported, 3, async product => {
         async function uploadProductImage(loader, url, label) {
           if (!loader && !url) return null;
           try {
@@ -238,9 +256,94 @@ export default function App() {
         };
       });
 
+      const categoryPredictions = new Map();
+      let categoryPredictionFailures = 0;
+      let categoryPredictionSetupError = '';
+      try {
+        const categoryMap = await loadLocalCategoryMap();
+        const uniqueInputs = new Map();
+        rows.forEach(product => {
+          const imagePaths = [product.img_path, product.img_path_secondary].filter(Boolean);
+          const key = getCategoryPredictionKey(product.nome, product.descricao, imagePaths);
+          if (!uniqueInputs.has(key)) {
+            uniqueInputs.set(key, {
+              key,
+              title: product.nome,
+              description: product.descricao,
+              imagePaths,
+              imageUrls: imagePaths.map(publicImageUrl),
+            });
+          }
+        });
+
+        const inputs = [...uniqueInputs.values()];
+        let calculated = 0;
+        if (inputs.length) setImportStatus(`Buscando semelhantes na Shopee e conferindo as evidências (0/${inputs.length})...`);
+        await mapWithConcurrency(inputs, 2, async input => {
+          let prediction;
+          try {
+            prediction = getCachedCategoryPrediction(input.key);
+            if (!prediction) {
+              prediction = await requestCategoryPath(
+                input.title,
+                input.description,
+                categoryMap,
+                input.imageUrls,
+              );
+              saveCategoryPrediction(input.key, prediction);
+              prediction = {
+                ...prediction,
+                error: prediction.categoryPath.length
+                  ? ''
+                  : 'Não foi possível confirmar uma categoria com confiança suficiente.',
+                success: true,
+              };
+            }
+          } catch (error) {
+            categoryPredictionFailures += 1;
+            prediction = {
+              categoryPath: [],
+              error: error.message || 'Não foi possível calcular a categoria provável.',
+              success: false,
+            };
+          }
+          categoryPredictions.set(input.key, prediction);
+          calculated += 1;
+          setImportStatus(`Buscando semelhantes na Shopee e conferindo as evidências (${calculated}/${inputs.length})...`);
+        });
+
+        rows = rows.map(product => {
+          const imagePaths = [product.img_path, product.img_path_secondary].filter(Boolean);
+          const key = getCategoryPredictionKey(product.nome, product.descricao, imagePaths);
+          const prediction = categoryPredictions.get(key);
+          return prediction?.success
+            ? {
+              ...product,
+              category_prediction: createCategoryPredictionRecord(
+                product.nome,
+                product.descricao,
+                prediction,
+                imagePaths,
+              ),
+            }
+            : product;
+        });
+      } catch (error) {
+        categoryPredictionSetupError = error.message || 'Não foi possível iniciar a classificação de categorias.';
+      }
+
       setImportStatus('Salvando produtos...');
+      let categoryPredictionColumnUnavailable = false;
       for (let index = 0; index < rows.length; index += 500) {
-        const { error } = await supabase.from('products').insert(rows.slice(index, index + 500));
+        const batch = rows.slice(index, index + 500);
+        const { error } = await supabase.from('products').insert(batch);
+        if (error && isMissingCategoryPredictionColumn(error) && batch.some(row => row.category_prediction)) {
+          categoryPredictionColumnUnavailable = true;
+          const withoutPredictions = batch.map(({ category_prediction, ...product }) => product);
+          const retry = await supabase.from('products').insert(withoutPredictions);
+          if (retry.error) throw new Error(`Erro ao importar produtos: ${retry.error.message}`);
+          continue;
+        }
         if (error) throw new Error(`Erro ao importar produtos: ${error.message}`);
       }
 
@@ -253,9 +356,22 @@ export default function App() {
         (total, product) => total + Number(Boolean(product.img_path)) + Number(Boolean(product.img_path_secondary)),
         0,
       );
-      notify(imageCount
+      const categoryWarnings = [
+        categoryPredictionColumnUnavailable
+          ? 'As categorias foram calculadas, mas não foram salvas: aplique supabase-product-category-prediction.sql no Supabase.'
+          : '',
+        categoryPredictionSetupError
+          ? `As categorias não foram calculadas: ${categoryPredictionSetupError}`
+          : '',
+        categoryPredictionFailures
+          ? `${categoryPredictionFailures} categoria(s) não puderam ser calculadas.`
+          : '',
+      ].filter(Boolean);
+      notify(`${imageCount
         ? `Contêiner importado com ${rows.length} produtos e ${imageCount} imagens.`
-        : `Contêiner importado com ${rows.length} produtos.`);
+        : `Contêiner importado com ${rows.length} produtos.`}${categoryWarnings.length
+        ? ` ${categoryWarnings.join(' ')}`
+        : ''}`);
     } catch (error) {
       let message = error.message || String(error);
       if (containerId) {

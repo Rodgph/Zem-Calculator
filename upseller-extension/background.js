@@ -1,6 +1,9 @@
+importScripts('variant-utils.js');
+
 const SUPABASE_ORIGIN = 'https://chthfkbrkcwgcsijwjix.supabase.co';
 const FUNCTION_PATH = '/functions/v1/generate-listing';
 const IMAGE_GENERATION_CONCURRENCY = 3;
+const VARIANT_UTILS = globalThis.ZemVariantUtils;
 
 function post(port, message) {
   try {
@@ -93,6 +96,20 @@ function validateProduct(product) {
     || !Array.isArray(product.images)
     || product.images.length < 1
     || product.images.length > 2
+    || (product.preferredCategoryPath !== undefined
+      && (!Array.isArray(product.preferredCategoryPath)
+        || product.preferredCategoryPath.length > 6
+        || product.preferredCategoryPath.some(category =>
+          typeof category !== 'string' || !category.trim() || category.length > 200,
+        )))
+    || (product.temporaryImagePaths !== undefined
+      && (!Array.isArray(product.temporaryImagePaths)
+        || product.temporaryImagePaths.length > 2
+        || product.temporaryImagePaths.length !== product.images.length
+        || product.temporaryImagePaths.some(path =>
+          typeof path !== 'string'
+          || !/^ai-listing-references\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$/i.test(path),
+        )))
     || (product.relatedProducts !== undefined
       && (!Array.isArray(product.relatedProducts)
         || product.relatedProducts.length < 1
@@ -106,11 +123,26 @@ function validateProduct(product) {
           || candidate.title.length > 500
           || typeof candidate.description !== 'string'
           || candidate.description.length > 5000
+          || (candidate.parentSku !== undefined
+            && candidate.parentSku !== null
+            && (typeof candidate.parentSku !== 'string' || candidate.parentSku.length > 200))
           || (candidate.kitQuantity !== null
             && candidate.kitQuantity !== undefined
             && (!Number.isInteger(candidate.kitQuantity)
               || candidate.kitQuantity < 1
               || candidate.kitQuantity > 10000))
+          || (candidate.listingPrice !== undefined
+            && candidate.listingPrice !== null
+            && (!Number.isFinite(candidate.listingPrice)
+              || candidate.listingPrice <= 0
+              || candidate.listingPrice > 999999.99
+              || Math.round(candidate.listingPrice * 100) % 100 !== 99))
+          || (candidate.promotionPrice !== undefined
+            && candidate.promotionPrice !== null
+            && (!Number.isFinite(candidate.promotionPrice)
+              || candidate.promotionPrice <= 0
+              || candidate.promotionPrice > 999999.99
+              || Math.round(candidate.promotionPrice * 100) % 100 !== 99))
         )))
   ) {
     throw new Error('Os dados do produto estão incompletos. Verifique SKU, preço de venda, preço final e imagens.');
@@ -163,9 +195,16 @@ function isValidShippingDetails(details) {
 }
 
 async function runGeneration(port, product, onListing) {
+  let config = null;
+  const temporaryImagePaths = Array.isArray(product?.temporaryImagePaths)
+    ? [...new Set(product.temporaryImagePaths.filter(path =>
+      typeof path === 'string'
+      && /^ai-listing-references\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$/i.test(path),
+    ))]
+    : [];
   try {
+    config = getSupabaseConfig(product);
     validateProduct(product);
-    const config = getSupabaseConfig(product);
     const imageUrls = product.images;
     const productData = {
       title: product.title,
@@ -197,10 +236,25 @@ async function runGeneration(port, product, onListing) {
         !candidate
         || typeof candidate.sku !== 'string'
         || !candidate.sku.trim()
+        || (candidate.parentSku !== undefined
+          && candidate.parentSku !== null
+          && (typeof candidate.parentSku !== 'string' || candidate.parentSku.length > 200))
         || (candidate.kitQuantity !== null
           && (!Number.isInteger(candidate.kitQuantity)
             || candidate.kitQuantity < 1
             || candidate.kitQuantity > 10000))
+        || (candidate.listingPrice !== undefined
+          && candidate.listingPrice !== null
+          && (!Number.isFinite(candidate.listingPrice)
+            || candidate.listingPrice <= 0
+            || candidate.listingPrice > 999999.99
+            || Math.round(candidate.listingPrice * 100) % 100 !== 99))
+        || (candidate.promotionPrice !== undefined
+          && candidate.promotionPrice !== null
+          && (!Number.isFinite(candidate.promotionPrice)
+            || candidate.promotionPrice <= 0
+            || candidate.promotionPrice > 999999.99
+            || Math.round(candidate.promotionPrice * 100) % 100 !== 99))
       )
       || !Array.isArray(listing.variantLabels)
       || listing.variantLabels.some(label => typeof label !== 'string' || !label.trim())
@@ -232,6 +286,10 @@ async function runGeneration(port, product, onListing) {
       throw new Error('A função do Supabase não retornou título, imagens e estimativas de envio válidas. Publique a versão atualizada da função.');
     }
 
+    const variantProducts = VARIANT_UTILS.mergeVariantPrices(
+      listing.variantProducts,
+      productData.relatedProducts,
+    );
     onListing({
       config,
       product: productData,
@@ -240,7 +298,7 @@ async function runGeneration(port, product, onListing) {
         description: listing.description,
         listingMode: listing.listingMode,
         variationType: listing.variationType,
-        variantProducts: listing.variantProducts,
+        variantProducts,
         variantLabels: listing.variantLabels,
         variantColorOptions: listing.variantColorOptions || [],
         variantColorWarning: typeof listing.variantColorWarning === 'string'
@@ -250,6 +308,9 @@ async function runGeneration(port, product, onListing) {
         shippingDetails: listing.shippingDetails,
       },
     });
+    const selectedRelatedProduct = productData.relatedProducts.find(candidate =>
+      candidate.sku.toLocaleUpperCase('pt-BR') === productData.sku.trim().toLocaleUpperCase('pt-BR'),
+    );
     const categorySelection = listing.listingMode === 'simple'
       ? waitForCategorySelection(port)
       : null;
@@ -258,11 +319,11 @@ async function runGeneration(port, product, onListing) {
       title: listing.title,
       description: listing.description,
       sku: productData.sku,
-      baseSku: productData.skuFamily?.baseSku || productData.sku,
+      baseSku: productData.skuFamily?.baseSku || selectedRelatedProduct?.parentSku || productData.sku,
       listingPrice: Number(product.listingPrice),
       listingMode: listing.listingMode,
       variationType: listing.variationType,
-      variantProducts: listing.variantProducts,
+      variantProducts,
       variantLabels: listing.variantLabels,
       variantColorOptions: listing.variantColorOptions || [],
       variantColorWarning: typeof listing.variantColorWarning === 'string'
@@ -273,8 +334,6 @@ async function runGeneration(port, product, onListing) {
       shippingDetails: listing.shippingDetails,
       totalImages: listing.imagePrompts.length,
     });
-
-    if (listing.listingMode === 'variants') return;
 
     let nextImageIndex = 0;
     let activeRequests = 0;
@@ -351,22 +410,40 @@ async function runGeneration(port, product, onListing) {
       throw error;
     }
 
-    post(port, { type: 'status', message: 'Categoria confirmada. Continuando o preenchimento enquanto as imagens são geradas…' });
+    post(port, {
+      type: 'status',
+      message: listing.listingMode === 'variants'
+        ? 'Continuando o preenchimento e gerando imagens enquanto as variantes são preparadas…'
+        : 'Categoria confirmada. Continuando o preenchimento enquanto as imagens são geradas…',
+    });
     post(port, {
       type: 'shipping-details',
       shippingDetails: listing.shippingDetails,
     });
-    post(port, {
-      type: 'listing-price',
-      basePrice: productData.price,
-      listingPrice: Number(product.listingPrice),
-      promotionPrice: Number(product.promotionPrice),
-    });
+    if (listing.listingMode === 'simple') {
+      post(port, {
+        type: 'listing-price',
+        basePrice: productData.price,
+        listingPrice: Number(product.listingPrice),
+        promotionPrice: Number(product.promotionPrice),
+      });
+    }
     await imageGenerationTask;
     if (generationError) throw generationError;
     post(port, { type: 'complete' });
   } catch (error) {
     post(port, { type: 'error', message: error.message || 'Não foi possível gerar o anúncio.' });
+  } finally {
+    if (config && temporaryImagePaths.length) {
+      try {
+        await invokeGenerator(config, {
+          action: 'cleanup-reference-images',
+          paths: temporaryImagePaths,
+        });
+      } catch (error) {
+        console.warn('[upseller-bridge] Could not remove temporary reference crops.', error);
+      }
+    }
   }
 }
 
@@ -376,6 +453,9 @@ async function handleCategoryOptions(port, context, message) {
       typeof message.requestId !== 'string'
       || !Array.isArray(message.candidates)
       || !Array.isArray(message.path)
+      || !Array.isArray(message.candidatesHaveChildren)
+      || message.candidatesHaveChildren.length !== message.candidates.length
+      || message.candidatesHaveChildren.some(hasChildren => typeof hasChildren !== 'boolean')
     ) {
       throw new Error('A solicitação de classificação de categoria é inválida.');
     }
@@ -387,6 +467,7 @@ async function handleCategoryOptions(port, context, message) {
       listing: context.listing,
       path: message.path,
       candidates: message.candidates,
+      candidatesHaveChildren: message.candidatesHaveChildren,
     });
     if (
       decision.optionIndex !== null
