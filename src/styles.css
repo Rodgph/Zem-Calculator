@@ -305,6 +305,8 @@ h2 { font-size: 21px; }
 .editable-sku input { width: 100px; min-width: 0; padding: 2px 3px; border: 1px solid transparent; border-radius: 4px; outline: 0; color: var(--muted); background: transparent; font-size: 11px; }
 .editable-sku input:hover { border-color: var(--border); }
 .editable-sku input:focus { border-color: rgba(145,240,202,.5); background: rgba(255,255,255,.08); }
+.grouped-product-count { color: var(--green); font-size: 9px; }
+.grouped-product-names { max-width: 210px; overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .sku-variation-badge { justify-self: start; width: fit-content; padding: 2px 7px; border: 1px solid rgba(145,240,202,.2); border-radius: 999px; color: #a7f2d2 !important; background: rgba(55,155,119,.1); font-size: 10px !important; }
 .sku-variation-member { color: #c1d5ff !important; border-color: rgba(147,176,255,.24); background: rgba(83,111,190,.13); }
 .ad-type-badge { justify-self: start; width: fit-content; padding: 2px 7px; border: 1px solid rgba(255,201,122,.24); border-radius: 999px; color: #ffd28b !important; background: rgba(193,128,45,.11); font-size: 10px !important; }
@@ -321,6 +323,8 @@ h2 { font-size: 21px; }
 .placeholder-thumb { display: grid; place-items: center; color: #8b9ab0; font-family: Manrope, sans-serif; font-weight: 800; }
 .price-input { display: inline-flex; align-items: center; width: 112px; height: 34px; gap: 5px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px; color: #87938c; }
 .cost-input { width: 106px; }
+.cost-range { display: inline-flex; align-items: center; width: 118px; height: 34px; gap: 4px; padding: 0 6px; border: 1px solid var(--border); border-radius: 7px; color: #87938c; font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cost-range strong { overflow: hidden; color: var(--text); font-size: 10px; font-weight: 600; text-overflow: ellipsis; }
 .price-input:focus-within { border-color: rgba(145,240,202,.52); box-shadow: 0 0 0 3px rgba(90, 214, 172, .12); }
 .price-input input { min-width: 0; width: 100%; border: 0; outline: 0; color: var(--text); background: transparent; font-size: 12px; }
 .result-cell strong, .products-table td > strong { display: block; font-size: 12px; }

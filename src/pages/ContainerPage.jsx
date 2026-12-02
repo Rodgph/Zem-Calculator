@@ -117,6 +117,9 @@ function ProductRow({
   margin,
   fees,
   visibleMarkets,
+  costRange,
+  groupedProductCount = 1,
+  groupedProductNames = [],
   isKit = false,
   hasVariants = false,
   indentLevel = 0,
@@ -458,6 +461,22 @@ function ProductRow({
                 aria-label={`SKU do produto ${product.nome || product.sku}`}
               />
             </small>
+            {groupedProductCount > 1 && (
+              <small
+                className="grouped-product-count"
+                title={groupedProductNames.join('\n')}
+              >
+                {groupedProductCount} registros agrupados
+              </small>
+            )}
+            {groupedProductNames.length > 1 && (
+              <small
+                className="grouped-product-names"
+                title={groupedProductNames.join('\n')}
+              >
+                Inclui: {groupedProductNames.slice(1).join(' · ')}
+              </small>
+            )}
             {skuVariation && (
               <small className={`sku-variation-badge ${skuVariation.type === 'variant' ? 'sku-variation-member' : 'sku-variation-base'}`}>
                 {skuVariation.type === 'variant'
@@ -518,23 +537,57 @@ function ProductRow({
         </div>
       </td>
       <td>
-        <label className="price-input cost-input">
-          <span className="visually-hidden">Custo de {product.sku}</span>
-          <span>R$</span>
-          <input
-            inputMode="decimal"
-            value={costDraft}
-            onChange={event => {
-              setCostDraft(event.target.value);
-              setCostDirty(true);
-            }}
-            onBlur={saveCost}
-            onKeyDown={event => {
-              if (event.key === 'Enter') event.currentTarget.blur();
-            }}
-            aria-label={`Custo do produto ${product.sku}`}
-          />
-        </label>
+        {costRange ? (
+          <div
+            className="cost-range"
+            role="note"
+            title={costRange.min == null
+              ? `Sem custo informado em ${costRange.count} registros do código ${product.sku}. Para editar, selecione um contêiner.`
+              : costRange.min === costRange.max
+                ? `Custo ${formatCurrency(costRange.min)} em ${costRange.costCount} de ${costRange.count} registros. Para editar, selecione um contêiner.`
+                : `Faixa de custo em ${costRange.costCount} de ${costRange.count} registros: ${formatCurrency(costRange.min)} a ${formatCurrency(costRange.max)}. Para editar, selecione um contêiner.`}
+            aria-label={costRange.min == null
+              ? `Sem custo informado para o código ${product.sku}`
+              : costRange.min === costRange.max
+                ? `Custo ${formatCurrency(costRange.min)} para o código ${product.sku}`
+                : `Custo entre ${formatCurrency(costRange.min)} e ${formatCurrency(costRange.max)} para o código ${product.sku}`}
+          >
+            {costRange.min == null ? (
+              <strong>Sem custo</strong>
+            ) : (
+              <>
+                <span>R$</span>
+                <strong>
+                  {Number(costRange.min).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {costRange.min !== costRange.max && (
+                    <>
+                      {' a '}
+                      {Number(costRange.max).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </>
+                  )}
+                </strong>
+              </>
+            )}
+          </div>
+        ) : (
+          <label className="price-input cost-input">
+            <span className="visually-hidden">Custo de {product.sku}</span>
+            <span>R$</span>
+            <input
+              inputMode="decimal"
+              value={costDraft}
+              onChange={event => {
+                setCostDraft(event.target.value);
+                setCostDirty(true);
+              }}
+              onBlur={saveCost}
+              onKeyDown={event => {
+                if (event.key === 'Enter') event.currentTarget.blur();
+              }}
+              aria-label={`Custo do produto ${product.sku}`}
+            />
+          </label>
+        )}
       </td>
       <td>
         <label className="price-input">
@@ -861,6 +914,35 @@ export default function ContainerPage({
   }, []);
 
   const skuVariations = useMemo(() => getSkuVariationMap(products), [products]);
+  const costRangesBySku = useMemo(() => {
+    if (scope !== 'all') return new Map();
+    const costsBySku = new Map();
+    products.forEach(product => {
+      if (product.parent_product_id != null) return;
+      const sku = String(product.sku || '').trim().toLocaleUpperCase('pt-BR');
+      if (!sku) return;
+      const summary = costsBySku.get(sku) || { costs: [], count: 0 };
+      summary.count += 1;
+      if (product.custo != null && !(typeof product.custo === 'string' && !product.custo.trim())) {
+        const cost = Number(product.custo);
+        if (Number.isFinite(cost)) summary.costs.push(cost);
+      }
+      costsBySku.set(sku, summary);
+    });
+
+    const ranges = new Map();
+    costsBySku.forEach(({ costs, count }, sku) => {
+      if (count < 2) return;
+      const { min, max } = costs.length
+        ? costs.reduce(
+          (range, cost) => ({ min: Math.min(range.min, cost), max: Math.max(range.max, cost) }),
+          { min: Infinity, max: -Infinity },
+        )
+        : { min: null, max: null };
+      ranges.set(sku, { min, max, count, costCount: costs.length });
+    });
+    return ranges;
+  }, [products, scope]);
 
   const productGroups = useMemo(() => {
     const productsById = new Map(products.map(product => [String(product.id), product]));
@@ -911,6 +993,35 @@ export default function ContainerPage({
       && matchesSkuPrefix(product.sku, skuPrefix);
     const direction = codeOrder === 'desc' ? -1 : 1;
     const sortedProducts = [...products].sort((left, right) => compareProductsByCode(left, right, direction));
+    const skuGroupKey = product => {
+      const sku = String(product.sku || '').trim().toLocaleUpperCase('pt-BR');
+      return sku || `product:${product.id}`;
+    };
+    const uniqueBySku = items => {
+      const unique = new Map();
+      items.forEach(product => {
+        const key = skuGroupKey(product);
+        if (!unique.has(key)) unique.set(key, product);
+      });
+      return [...unique.values()];
+    };
+    const productsBySku = new Map();
+    if (scope === 'all') {
+      products
+        .filter(product => product.parent_product_id == null)
+        .forEach(product => {
+          const key = skuGroupKey(product);
+          const sameSkuProducts = productsBySku.get(key) || [];
+          sameSkuProducts.push(product);
+          productsBySku.set(key, sameSkuProducts);
+        });
+    }
+    const groupedProductsFor = product => (
+      scope === 'all'
+        ? productsBySku.get(skuGroupKey(product)) || [product]
+        : [product]
+    );
+    const matchesGroup = product => groupedProductsFor(product).some(matches);
 
     const colorFamiliesByRoot = new Map();
     const colorRootByProductId = new Map();
@@ -935,8 +1046,10 @@ export default function ContainerPage({
       if (!rootProduct) return;
 
       const rootId = String(rootProduct.id);
-      const colorMembers = members
+      const familyMembers = scope === 'all' ? uniqueBySku(members) : members;
+      const colorMembers = familyMembers
         .filter(member => String(member.id) !== rootId)
+        .filter(member => scope !== 'all' || skuGroupKey(member) !== skuGroupKey(rootProduct))
         .sort((left, right) => {
           const leftLetter = skuVariations.get(String(left.id))?.letter || '';
           const rightLetter = skuVariations.get(String(right.id))?.letter || '';
@@ -953,14 +1066,15 @@ export default function ContainerPage({
       const productsToShow = scope === 'all'
         ? sortedProducts.filter(product => product.parent_product_id == null)
         : sortedProducts;
-      productsToShow.forEach(product => {
+      (scope === 'all' ? uniqueBySku(productsToShow) : productsToShow).forEach(product => {
         const rootId = colorRootByProductId.get(String(product.id));
         if (!rootId) {
-          if (matches(product)) {
+          if (matchesGroup(product)) {
             groups.push({
               product,
               kits: [],
               colorVariants: [],
+              groupedProducts: groupedProductsFor(product),
               skuVariation: skuVariations.get(String(product.id)),
               listingType: getListingType(product),
               relatedProducts: getRelatedProducts(product),
@@ -972,8 +1086,8 @@ export default function ContainerPage({
         handledColorFamilies.add(rootId);
 
         const family = colorFamiliesByRoot.get(rootId);
-        const matchingVariants = family.colorMembers.filter(matches);
-        if (!matches(family.product) && matchingVariants.length === 0) return;
+        const matchingVariants = family.colorMembers.filter(matchesGroup);
+        if (!matchesGroup(family.product) && matchingVariants.length === 0) return;
         groups.push({
           product: family.product,
           kits: [],
@@ -981,10 +1095,12 @@ export default function ContainerPage({
             product: variant,
             kits: [],
             colorVariants: [],
+            groupedProducts: groupedProductsFor(variant),
             skuVariation: skuVariations.get(String(variant.id)),
             listingType: getListingType(variant),
             relatedProducts: getRelatedProducts(variant),
           })),
+          groupedProducts: groupedProductsFor(family.product),
           skuVariation: skuVariations.get(rootId),
           listingType: getListingType(family.product),
           relatedProducts: getRelatedProducts(family.product),
@@ -1008,13 +1124,23 @@ export default function ContainerPage({
           || colorRootByProductId.get(String(product.id)) === String(product.id)))
       .map(product => {
         const kits = kitsByParent.get(String(product.id)) || [];
-        const matchingKits = kits.filter(matches);
+        const matchingKits = kits
+          .filter(matches)
+          .map(kit => ({
+            product: kit,
+            relatedProducts: getRelatedProducts(kit),
+          }));
         const productMatches = matches(product);
         const colorFamily = colorFamiliesByRoot.get(String(product.id));
         const colorVariants = (colorFamily?.colorMembers || [])
           .map(variant => {
             const variantKits = kitsByParent.get(String(variant.id)) || [];
-            const matchingVariantKits = variantKits.filter(matches);
+            const matchingVariantKits = variantKits
+              .filter(matches)
+              .map(kit => ({
+                product: kit,
+                relatedProducts: getRelatedProducts(kit),
+              }));
             return {
               product: variant,
               kits: matchingVariantKits,
@@ -1240,11 +1366,38 @@ export default function ContainerPage({
     relatedProducts.forEach(relatedProduct => {
       relatedProductMap.set(String(relatedProduct.id), relatedProduct);
     });
-    const candidateProducts = [...relatedProductMap.values()];
+    const candidateProductsBySku = new Map();
+    relatedProductMap.forEach(candidate => {
+      const skuKey = String(candidate.sku || '').trim().toLocaleUpperCase('pt-BR');
+      if (!skuKey) return;
+      const current = candidateProductsBySku.get(skuKey);
+      if (!current || String(candidate.id) === String(product.id)) {
+        candidateProductsBySku.set(skuKey, candidate);
+      }
+    });
+    const candidateProducts = [...candidateProductsBySku.values()];
     if (candidateProducts.length > 20) {
       onNotice('A família tem mais de 20 opções; reduza a família antes de pedir a classificação por IA.', 'error');
       return false;
     }
+    const getCandidateShopeePrice = candidate => {
+      if (String(candidate.id) === String(product.id)) return values.price;
+
+      const savedPrice = parseAmount(candidate.shopee);
+      if (savedPrice !== null && savedPrice > 0) return savedPrice;
+
+      const cost = parseAmount(candidate.custo);
+      if (cost === null) return null;
+      const calculation = calculateProduct({
+        ...candidate,
+        custo: cost,
+        shopee: null,
+        margens: { ...candidate.margens, shopee: margin },
+      }, 'shopee', marketFees);
+      return Number.isFinite(calculation.price) && calculation.price > 0
+        ? calculation.price
+        : null;
+    };
     const skuFamily = skuVariation && Array.isArray(skuVariation.members)
       ? {
         type: 'color',
@@ -1324,22 +1477,40 @@ export default function ContainerPage({
         images: referenceImageUrls,
         temporaryImagePaths,
         skuFamily,
-        relatedProducts: candidateProducts.map(candidate => ({
-          sku: String(candidate.sku || ''),
-          title: String(candidate.nome || candidate.sku || ''),
-          description: String(candidate.descricao || ''),
-          image: candidate.img_path || candidate.img_path_secondary
-            ? publicImageUrl(candidate.img_path || candidate.img_path_secondary)
-            : '',
-          kitQuantity: candidate.parent_product_id != null
-            && candidate.kit_quantity != null
-            && Number.isFinite(Number(candidate.kit_quantity))
-            && Number.isInteger(Number(candidate.kit_quantity))
-            && Number(candidate.kit_quantity) >= 1
-            && Number(candidate.kit_quantity) <= 10000
-            ? Number(candidate.kit_quantity)
-            : null,
-        })),
+        relatedProducts: candidateProducts.map(candidate => {
+          const shopeePrice = getCandidateShopeePrice(candidate);
+          const variantListingPrice = getUpsellerListingPrice(shopeePrice);
+          const variantPromotionPrice = getUpsellerPromotionPrice(shopeePrice);
+          return {
+            sku: String(candidate.sku || ''),
+            title: String(candidate.nome || candidate.sku || ''),
+            description: String(candidate.descricao || ''),
+            image: candidate.img_path || candidate.img_path_secondary
+              ? publicImageUrl(candidate.img_path || candidate.img_path_secondary)
+              : '',
+            parentSku: candidate.parent_product_id != null
+              ? products.find(item => String(item.id) === String(candidate.parent_product_id))?.sku || null
+              : null,
+            kitQuantity: candidate.parent_product_id != null
+              && candidate.kit_quantity != null
+              && Number.isFinite(Number(candidate.kit_quantity))
+              && Number.isInteger(Number(candidate.kit_quantity))
+              && Number(candidate.kit_quantity) >= 1
+              && Number(candidate.kit_quantity) <= 10000
+              ? Number(candidate.kit_quantity)
+              : null,
+            listingPrice: Number.isFinite(variantListingPrice)
+              && variantListingPrice > 0
+              && variantListingPrice <= 999999.99
+              ? variantListingPrice
+              : null,
+            promotionPrice: Number.isFinite(variantPromotionPrice)
+              && variantPromotionPrice > 0
+              && variantPromotionPrice <= 999999.99
+              ? variantPromotionPrice
+              : null,
+          };
+        }),
         supabaseUrl: SUPABASE_URL,
         supabaseAnonKey: SUPABASE_KEY,
       };
@@ -1631,6 +1802,15 @@ export default function ContainerPage({
 
   function renderProductGroup(group, indentLevel = 0) {
     const { product, kits, colorVariants, skuVariation, listingType, relatedProducts } = group;
+    const groupedProducts = group.groupedProducts || [product];
+    const groupedProductNames = [...new Set(
+      [product.nome, ...groupedProducts.map(item => item.nome)]
+        .map(name => String(name || '').trim())
+        .filter(Boolean),
+    )];
+    const costRange = costRangesBySku.get(
+      String(product.sku || '').trim().toLocaleUpperCase('pt-BR'),
+    );
     return (
       <Fragment key={product.id}>
         <ProductRow
@@ -1638,6 +1818,9 @@ export default function ContainerPage({
           margin={margin}
           fees={marketFees}
           visibleMarkets={visibleMarkets}
+          costRange={costRange}
+          groupedProductCount={groupedProducts.length}
+          groupedProductNames={groupedProductNames}
           hasVariants={kits.length > 0}
           indentLevel={indentLevel}
           skuVariation={skuVariation}
@@ -1655,7 +1838,7 @@ export default function ContainerPage({
           onPredictCategory={predictCategoryForProduct}
           showListingStatus={scope === 'container'}
         />
-        {kits.map(kit => (
+        {kits.map(({ product: kit, relatedProducts: kitRelatedProducts }) => (
           <ProductRow
             key={kit.id}
             product={kit}
@@ -1664,7 +1847,9 @@ export default function ContainerPage({
             visibleMarkets={visibleMarkets}
             isKit
             indentLevel={indentLevel + 1}
+            skuVariation={skuVariation}
             listingType={listingType}
+            relatedProducts={kitRelatedProducts}
             displayImagePath={product.img_path}
             displaySecondaryImagePath={product.img_path_secondary}
             onSavePrice={savePrice}

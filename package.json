@@ -10,7 +10,8 @@
     "dev": "vite",
     "prebuild": "node scripts/package-upseller-extension.cjs",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:extension": "node --test upseller-extension/tests/*.test.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.0",
