@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Upseller Bridge",
-  "version": "0.12.51",
+  "version": "0.12.52",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt2fHftzoCai4AONLNOao2PQQlNYSc0eaYIEpe/jAg/7bNdJVLtpG/4E3ebTdWIeWXWsmDMCDhzB6FUL49T8ml6DeGVxac1AL5mGB563sEorprHoLyOVBj2xSKYCXX/jZaUM2USDNFijJn1RKNROX/+qLEX6FchjMIC+s4HgNcGS2oQ45iTZtLkny3amLPwUN/SC2JBAvqRbkbOIogJ3gmW3hZgr/306kNIwiRx8aJgKSpAtJcmq7u62DrREMsaXAx/9rbuCwC2DnnsQ6hESw8qcyn2rJQwhAzWcwp2h6bGRPwD1aSFFcFDE++BMXSOWemGUi+qnaLbNlr4henx6yIwIDAQAB",
   "description": "Classifica anúncios simples ou com variações e gera rascunhos Shopee com IA no UpSeller.",
   "host_permissions": [

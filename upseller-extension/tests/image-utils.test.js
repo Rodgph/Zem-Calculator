@@ -241,6 +241,31 @@ test('does not retry aborted image requests', async () => {
   assert.equal(calls, 1);
 });
 
+test('caps the full image retry cycle at the operation deadline', async () => {
+  let attempts = 0;
+  await assert.rejects(
+    withTimeout(
+      signal => withRetry(async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('temporary failure');
+        return new Promise((resolve, reject) => {
+          const abort = () => {
+            const error = new Error('Aborted');
+            error.name = 'AbortError';
+            reject(error);
+          };
+          if (signal.aborted) abort();
+          else signal.addEventListener('abort', abort, { once: true });
+        });
+      }, null, 1),
+      20,
+      'Image generation exceeded the two-minute deadline.',
+    ),
+    /two-minute deadline/,
+  );
+  assert.equal(attempts, 2);
+});
+
 test('surfaces the error after the retry also fails', async () => {
   let calls = 0;
   await assert.rejects(withRetry(async () => {

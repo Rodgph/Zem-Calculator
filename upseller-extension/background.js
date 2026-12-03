@@ -3,7 +3,7 @@ importScripts('variant-utils.js', 'image-utils.js');
 const SUPABASE_ORIGIN = 'https://chthfkbrkcwgcsijwjix.supabase.co';
 const FUNCTION_PATH = '/functions/v1/generate-listing';
 const IMAGE_GENERATION_CONCURRENCY = 2;
-const IMAGE_REQUEST_TIMEOUT_MS = 150_000;
+const IMAGE_REQUEST_TIMEOUT_MS = 120_000;
 const VARIANT_UTILS = globalThis.ZemVariantUtils;
 const IMAGE_UTILS = globalThis.ZemImageUtils;
 
@@ -395,6 +395,13 @@ async function runGeneration(port, product, onListing) {
         if (!task) return;
 
         const startedAt = Date.now();
+        const taskController = new AbortController();
+        let taskTimedOut = false;
+        imageControllers.add(taskController);
+        const taskTimeout = setTimeout(() => {
+          taskTimedOut = true;
+          taskController.abort();
+        }, IMAGE_REQUEST_TIMEOUT_MS);
         try {
           const result = await IMAGE_UTILS.withRetry(async attempt => {
             activeRequests += 1;
@@ -420,6 +427,9 @@ async function runGeneration(port, product, onListing) {
                   : `Reiniciando imagem da variação ${task.job.optionLabel} (${attempt}/2)…`),
             });
             const controller = new AbortController();
+            const abortForTask = () => controller.abort();
+            if (taskController.signal.aborted) abortForTask();
+            else taskController.signal.addEventListener('abort', abortForTask, { once: true });
             imageControllers.add(controller);
             try {
               const taskPrompt = task.type === 'listing' ? task.prompt : task.job.prompt;
@@ -441,7 +451,7 @@ async function runGeneration(port, product, onListing) {
                   cacheIdentity,
                 }, signal),
                 IMAGE_REQUEST_TIMEOUT_MS,
-                'A geração da imagem excedeu o limite de 150 segundos.',
+                'A geração da imagem excedeu o limite de 2 minutos.',
                 controller.signal,
               );
               if (typeof imageResult.imageUrl !== 'string' || !imageResult.imageUrl.trim()) {
@@ -452,6 +462,7 @@ async function runGeneration(port, product, onListing) {
               return imageResult;
             } finally {
               imageControllers.delete(controller);
+              taskController.signal.removeEventListener('abort', abortForTask);
               activeRequests -= 1;
             }
           }, (error, nextAttempt) => {
@@ -493,25 +504,30 @@ async function runGeneration(port, product, onListing) {
         } catch (error) {
           if (imageGenerationCancelled) return;
           const durationMs = Date.now() - startedAt;
+          const errorMessage = taskTimedOut
+            ? 'A geração da imagem excedeu o limite total de 2 minutos.'
+            : error.message || 'Falha ao gerar a imagem.';
           if (task.type === 'listing') {
             post(port, {
               type: 'image-error',
               index: task.index,
               durationMs,
-              message: error.message || `A geração da imagem ${task.index + 1} falhou.`,
+              message: errorMessage || `A geração da imagem ${task.index + 1} falhou.`,
             });
-            imageFailures.push({ index: task.index, message: error.message || 'Falha ao gerar imagem.' });
+            imageFailures.push({ index: task.index, message: errorMessage });
           } else {
-            const message = error.message || `Falha ao gerar a imagem da variação ${task.job.optionLabel}.`;
             post(port, {
               type: 'variant-image-error',
               jobId: task.job.id,
               attributeName: task.job.attributeName,
               optionLabel: task.job.optionLabel,
               durationMs,
-              message,
+              message: errorMessage,
             });
           }
+        } finally {
+          clearTimeout(taskTimeout);
+          imageControllers.delete(taskController);
         }
       }
     };

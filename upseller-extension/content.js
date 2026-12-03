@@ -2112,7 +2112,7 @@
             <button class="copy-title" type="button">Copiar título</button>
             <button class="copy-description" type="button">Copiar descrição</button>
           </div>
-          <p class="hint">Revise o conteúdo antes de usá-lo. Até duas imagens são processadas em paralelo; imagens já prontas para o mesmo produto, opção e referências são reutilizadas sem nova geração. Cada link é enviado ao UpSeller assim que a imagem fica pronta. Cada imagem tem limite de 140 segundos por tentativa e uma nova tentativa automática. Imagens novas consomem créditos da sua conta OpenAI.</p>
+          <p class="hint">Revise o conteúdo antes de usá-lo. Até duas imagens são processadas em paralelo; imagens já prontas para o mesmo produto e opção são reutilizadas sem nova geração. Cada link é enviado ao UpSeller assim que a imagem fica pronta. Cada imagem tem limite total de 2 minutos, incluindo uma nova tentativa automática. Imagens novas consomem créditos da sua conta OpenAI.</p>
           <div class="images" aria-label="Imagens geradas"></div>
           <section class="variant-image-section" aria-label="Imagens das variantes" hidden>
             <h3>Imagens das Variantes</h3>

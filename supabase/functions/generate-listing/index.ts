@@ -8,7 +8,7 @@ import {
 } from './image-cache.mjs';
 
 const OPENAI_API = 'https://api.openai.com/v1';
-const IMAGE_REQUEST_TIMEOUT_MS = 140_000;
+const IMAGE_REQUEST_TIMEOUT_MS = 120_000;
 
 const IMAGE_BUCKET = 'produtos';
 const IMAGE_CACHE_VERSION = 'v2';
