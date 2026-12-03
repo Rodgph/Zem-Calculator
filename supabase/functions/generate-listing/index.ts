@@ -4,6 +4,7 @@ import {
 } from './variation-utils.mjs';
 
 const OPENAI_API = 'https://api.openai.com/v1';
+const IMAGE_REQUEST_TIMEOUT_MS = 110_000;
 
 const IMAGE_BUCKET = 'produtos';
 const IMAGE_SCENE_DIRECTIONS = [
@@ -92,7 +93,7 @@ function getStorageSecretKey() {
   return key;
 }
 
-async function openAiRequest(path: string, body: Record<string, unknown>) {
+async function openAiRequest(path: string, body: Record<string, unknown>, signal?: AbortSignal) {
   const response = await fetch(`${OPENAI_API}${path}`, {
     method: 'POST',
     headers: {
@@ -100,12 +101,30 @@ async function openAiRequest(path: string, body: Record<string, unknown>) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
   });
   const result = await response.json().catch(() => null);
   if (!response.ok) {
     throw new FunctionError(502, result?.error?.message || `OpenAI returned HTTP ${response.status}.`);
   }
   return result;
+}
+
+async function withTimeout<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string,
+): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await operation(controller.signal);
+  } catch (error) {
+    if (controller.signal.aborted) throw new FunctionError(504, timeoutMessage);
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function validateImageUrls(value: unknown) {
@@ -1223,7 +1242,7 @@ async function classifyCategory(input: Record<string, unknown>) {
   return { optionIndex: decision.optionIndex, confidence: decision.confidence };
 }
 
-async function generateAndStoreImage(prompt: unknown, imageUrls: string[]) {
+async function generateAndStoreImage(prompt: unknown, imageUrls: string[], signal: AbortSignal) {
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 32000) {
     throw new FunctionError(400, 'Image prompt is invalid.');
   }
@@ -1235,15 +1254,16 @@ async function generateAndStoreImage(prompt: unknown, imageUrls: string[]) {
     'Do not copy text, logos, or marks from packaging. Do not add captions, infographic text, watermarks, or brand marks.',
   ].join(' ');
   const result = await openAiRequest('/images/edits', {
-    model: 'gpt-image-2',
+    model: 'gpt-image-2.5-flare',
     prompt: `${prompt.trim()}\n\n${productOnlyInstruction}`,
     images: imageUrls.map(image_url => ({ image_url })),
     n: 1,
     size: '1024x1024',
+    complexity: 'medium',
     quality: 'medium',
     output_format: 'jpeg',
     output_compression: 80,
-  });
+  }, signal);
   const encoded = result.data?.[0]?.b64_json;
   if (typeof encoded !== 'string' || !encoded) {
     throw new FunctionError(502, 'OpenAI did not return the generated image.');
@@ -1263,6 +1283,7 @@ async function generateAndStoreImage(prompt: unknown, imageUrls: string[]) {
       'x-upsert': 'false',
     },
     body: bytes,
+    signal,
   });
   if (!upload.ok) {
     const body = await upload.json().catch(() => null);
@@ -1327,7 +1348,11 @@ Deno.serve(async request => {
     }
     if (input.action === 'image') {
       const images = validateImageUrls(input.images);
-      const imageUrl = await generateAndStoreImage(input.prompt, images);
+      const imageUrl = await withTimeout(
+        signal => generateAndStoreImage(input.prompt, images, signal),
+        IMAGE_REQUEST_TIMEOUT_MS,
+        'Image generation and storage exceeded 110 seconds.',
+      );
       return respond(200, { imageUrl });
     }
     if (input.action === 'cleanup-reference-images') {

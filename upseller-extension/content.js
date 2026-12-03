@@ -2051,7 +2051,7 @@
             <button class="copy-title" type="button">Copiar título</button>
             <button class="copy-description" type="button">Copiar descrição</button>
           </div>
-          <p class="hint">Revise o conteúdo antes de usá-lo. Até três imagens são geradas em paralelo; cada link é enviado ao UpSeller assim que a respectiva imagem fica pronta. A geração pode levar alguns minutos e consome créditos da sua conta OpenAI.</p>
+          <p class="hint">Revise o conteúdo antes de usá-lo. Até três imagens são geradas em paralelo; cada link é enviado ao UpSeller assim que a respectiva imagem fica pronta. Cada imagem tem limite de 110 segundos por tentativa e uma nova tentativa automática. A geração consome créditos da sua conta OpenAI.</p>
           <div class="images" aria-label="Imagens geradas"></div>
         </div>
       </section>

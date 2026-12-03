@@ -216,7 +216,32 @@
     }
   }
 
-  const api = { buildVariantImageJobs, withRetry };
+  async function withTimeout(operation, timeoutMs, timeoutMessage, signal = null) {
+    const controller = new AbortController();
+    let timedOut = false;
+    const abortForCaller = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) abortForCaller();
+      else signal.addEventListener('abort', abortForCaller, { once: true });
+    }
+
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      return await operation(controller.signal);
+    } catch (error) {
+      if (timedOut) throw new Error(timeoutMessage);
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', abortForCaller);
+    }
+  }
+
+  const api = { buildVariantImageJobs, withRetry, withTimeout };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   } else {

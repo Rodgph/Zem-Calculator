@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildVariantImageJobs, withRetry } = require('../image-utils.js');
+const { buildVariantImageJobs, withRetry, withTimeout } = require('../image-utils.js');
 
 test('builds quantity-specific prompts that show the exact number of products', () => {
   const jobs = buildVariantImageJobs({
@@ -73,6 +73,28 @@ test('builds separate color and quantity images for combined variants', () => {
       ['Cor', 'Branco'],
     ],
   );
+});
+
+test('aborts a timed-out image operation and returns a retryable error', async () => {
+  let requestSignal;
+  await assert.rejects(
+    withTimeout(
+      signal => {
+        requestSignal = signal;
+        return new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            const error = new Error('Aborted');
+            error.name = 'AbortError';
+            reject(error);
+          }, { once: true });
+        });
+      },
+      5,
+      'Image request timed out.',
+    ),
+    /Image request timed out/,
+  );
+  assert.equal(requestSignal.aborted, true);
 });
 
 test('retries a failed image operation once and returns the successful result', async () => {

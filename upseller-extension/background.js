@@ -3,6 +3,7 @@ importScripts('variant-utils.js', 'image-utils.js');
 const SUPABASE_ORIGIN = 'https://chthfkbrkcwgcsijwjix.supabase.co';
 const FUNCTION_PATH = '/functions/v1/generate-listing';
 const IMAGE_GENERATION_CONCURRENCY = 3;
+const IMAGE_REQUEST_TIMEOUT_MS = 125_000;
 const VARIANT_UTILS = globalThis.ZemVariantUtils;
 const IMAGE_UTILS = globalThis.ZemImageUtils;
 
@@ -420,11 +421,16 @@ async function runGeneration(port, product, onListing) {
               const prompt = attempt === 1
                 ? taskPrompt
                 : `${taskPrompt}\n\nRetry as a neutral e-commerce studio image. Follow the requested variant exactly and preserve every unrequested product detail.`;
-              const imageResult = await invokeGenerator(config, {
-                action: 'image',
-                prompt,
-                images: task.type === 'listing' ? imageUrls : task.job.images,
-              }, controller.signal);
+              const imageResult = await IMAGE_UTILS.withTimeout(
+                signal => invokeGenerator(config, {
+                  action: 'image',
+                  prompt,
+                  images: task.type === 'listing' ? imageUrls : task.job.images,
+                }, signal),
+                IMAGE_REQUEST_TIMEOUT_MS,
+                'A geração da imagem excedeu o limite de 125 segundos.',
+                controller.signal,
+              );
               if (typeof imageResult.imageUrl !== 'string' || !imageResult.imageUrl.trim()) {
                 throw new Error(task.type === 'listing'
                   ? `O Supabase não retornou o endereço da imagem ${task.index + 1}.`
