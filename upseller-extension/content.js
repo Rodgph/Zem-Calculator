@@ -984,7 +984,6 @@
   async function configureColorVariants(
     variantProducts,
     variantColorOptions,
-    variantLabels,
     setStatus,
     variantColorWarning,
   ) {
@@ -1006,10 +1005,7 @@
       colorBySku.set(normalizeColorLabel(option.sku), option.color.trim());
     });
 
-    const explicitColors = colorBySku.size === 0
-      ? (variantLabels || []).filter(label => typeof label === 'string' && label.trim())
-      : [];
-    const uniqueColors = [...new Set([...colorBySku.values(), ...explicitColors])];
+    const uniqueColors = [...new Set(colorBySku.values())];
     if (!uniqueColors.length) {
       return variantColorWarning
         ? `O atributo Cor está pronto, mas revise as cores manualmente. ${variantColorWarning}`
@@ -1175,7 +1171,9 @@
     };
     const colorColumn = findColumn(/^cor(?:\s|$)/);
     const skuColumn = findColumn(/^sku(?:\s|$)/i);
-    const priceColumn = findColumn(/^(?:preco normal|regular price|preco de venda|price)(?:\s|$)/);
+    const priceColumn = findColumn(/^(?:preco(?:\s*\(|\s|$)|regular price|preco de venda|price(?:\s|$))/);
+    const discountColumn = findColumn(/^preco\s+com\s+desconto(?:\s*\(|\s|$)/);
+    const stockColumn = findColumn(/^quantidade(?:\s|\*|$)/);
     if (skuColumn.index < 0) return [];
 
     return Array.from(table.querySelectorAll('.vxe-table--body-wrapper tbody tr'))
@@ -1191,15 +1189,19 @@
           return fallbackClass ? row.querySelector(`td.${fallbackClass}`) : null;
         };
         const variantOptionCell = getCell(colorColumn, 'col_9') || cells[0] || null;
-        const skuCell = (skuColumn.className && row.querySelector(`td.${skuColumn.className}`))
+        const skuField = row.querySelector('textarea.sku_input, input.sku_input')
+          || (skuColumn.className && row.querySelector(`td.${skuColumn.className} input, td.${skuColumn.className} textarea`))
+          || cells[skuColumn.index]?.querySelector('input, textarea');
+        const skuCell = skuField?.closest('td')
+          || (skuColumn.className && row.querySelector(`td.${skuColumn.className}`))
           || cells[skuColumn.index];
-        const priceCell = getCell(priceColumn, 'col_11');
-        const discountCell = row.querySelector('td.col_13');
-        const stockCell = row.querySelector('td.col_14');
-        const skuField = skuCell?.querySelector('input, textarea');
+        const priceCell = getCell(priceColumn)
+          || skuCell?.nextElementSibling;
+        const discountCell = getCell(discountColumn);
+        const stockCell = getCell(stockColumn);
         const priceField = priceCell?.querySelector('input');
         const discountField = discountCell?.querySelector('input');
-        const stockField = stockCell?.querySelector('input');
+        const stockField = stockCell?.querySelector('input:not([type="checkbox"])');
         const colorText = [
           variantOptionCell?.textContent || '',
           ...Array.from(variantOptionCell?.querySelectorAll('[title], [alt]') || [])
@@ -1209,6 +1211,7 @@
           row,
           color: normalizeColorLabel(colorText),
           quantity: colorText,
+          optionText: cells.map(cell => cell.textContent || '').join(' '),
           skuField: skuField && isVisible(skuField) ? skuField : null,
           priceField: priceField && isVisible(priceField) ? priceField : null,
           discountField: discountField && isVisible(discountField) ? discountField : null,
@@ -1227,9 +1230,10 @@
   }
 
   async function ensureVariantGtinUnavailable() {
-    const label = Array.from(document.querySelectorAll(
-      '#sales .variation_list .vxe-table--header-wrapper th.col_16 label',
+    const header = Array.from(document.querySelectorAll(
+      '#sales .variation_list_body .vxe-table--header-wrapper th',
     )).find(item => normalizeColorLabel(item.textContent).includes('nao tenho agora'));
+    const label = header?.querySelector('label');
     const checkbox = label?.querySelector('input[type="checkbox"]');
     if (!label || !checkbox || checkbox.disabled) {
       throw new Error('Não encontrei a opção “Não tenho agora” para o GTIN das variantes.');
@@ -1238,6 +1242,29 @@
     await waitForElement(
       () => checkbox.checked ? true : null,
       'O UpSeller não confirmou “Não tenho agora” para o GTIN das variantes.',
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+  }
+
+  async function ensureSimpleGtinUnavailable() {
+    const option = await waitForElement(() => {
+      const sales = document.querySelector('#sales');
+      if (!sales) return null;
+      const label = Array.from(sales.querySelectorAll('label'))
+        .find(candidate => normalizeColorLabel(candidate.textContent).includes('nao tenho agora'));
+      const checkbox = label?.querySelector('input[type="checkbox"]')
+        || (label?.htmlFor ? document.getElementById(label.htmlFor) : null);
+      return label && checkbox instanceof HTMLInputElement
+        ? { label, checkbox }
+        : null;
+    }, 'Não encontrei a opção “Não tenho agora” para o GTIN do anúncio simples.', FIELD_WAIT_TIMEOUT_MS);
+    if (option.checkbox.disabled) {
+      throw new Error('A opção “Não tenho agora” do GTIN está bloqueada no UpSeller.');
+    }
+    if (!option.checkbox.checked) option.label.click();
+    await waitForElement(
+      () => option.checkbox.checked ? true : null,
+      'O UpSeller não confirmou “Não tenho agora” para o GTIN do anúncio simples.',
       FIELD_WAIT_TIMEOUT_MS,
     );
   }
@@ -1259,7 +1286,10 @@
       : null;
   }
 
-  function getVariantRowKey(row, variationType, colorLabels) {
+  function getVariantRowKey(row, variationType, colorLabels, attributeGroups = []) {
+    if (variationType === 'attributes') {
+      return VARIANT_UTILS.getVariantAttributeCombinationKey(row.optionText, attributeGroups);
+    }
     const color = ['color', 'color_quantity'].includes(variationType)
       ? resolveVariantRowColor(row.color, colorLabels)
       : '';
@@ -1284,12 +1314,196 @@
       && Math.round(currentPrice * 100) === Math.round(expectedPrice * 100);
   }
 
-  async function fillVariantSkusAndPrices(variantProducts, variantColorOptions, variationType) {
-    const variantMap = VARIANT_UTILS.buildVariantMap(
+  function normalizeVariantFormText(value) {
+    return String(value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase('pt-BR');
+  }
+
+  function findVariantFormButton(label, scope = document) {
+    const expectedLabel = normalizeVariantFormText(label);
+    return Array.from(scope.querySelectorAll('button')).find(button =>
+      isVisible(button)
+      && !button.disabled
+      && normalizeVariantFormText(button.textContent) === expectedLabel,
+    ) || null;
+  }
+
+  function getVariantAttributeCards() {
+    const sales = document.querySelector('#sales');
+    return Array.from(sales?.querySelectorAll('.variants_attr_card') || [])
+      .filter(isVisible);
+  }
+
+  function findVariantAttributeCardByName(name) {
+    const expectedName = normalizeVariantFormText(name);
+    return getVariantAttributeCards().find(card =>
+      [
+        card.querySelector('.ant-card-head-title, .variants_attr_title, .variant_attr_title')?.textContent,
+        ...Array.from(card.querySelectorAll('div, span, strong, label'))
+          .flatMap(element => Array.from(element.childNodes)
+            .filter(node => node.nodeType === Node.TEXT_NODE)
+            .map(node => node.textContent)),
+        card.querySelector('.ant-card-body')?.firstElementChild?.textContent,
+      ].some(text => normalizeVariantFormText(text) === expectedName),
+    ) || null;
+  }
+
+  function findVariantFormPopoverInput() {
+    return Array.from(document.querySelectorAll('.ant-popover input.ant-input'))
+      .find(input => isVisible(input) && /^eg\s*:/i.test(input.placeholder || '')) || null;
+  }
+
+  async function saveVariantFormValue(value, label) {
+    if (value.length > 30) {
+      throw new Error(`O nome “${value}” excede o limite de 30 caracteres do UpSeller.`);
+    }
+
+    const input = await waitForElement(
+      findVariantFormPopoverInput,
+      `O campo para preencher ${label} não apareceu no UpSeller.`,
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+    if (input.disabled || input.readOnly) {
+      throw new Error(`O campo para preencher ${label} está bloqueado no UpSeller.`);
+    }
+    const popover = input.closest('.ant-popover');
+    if (!popover) {
+      throw new Error(`Não encontrei o formulário aberto para salvar ${label}.`);
+    }
+
+    setNativeValue(input, value);
+    await waitForElement(
+      () => input.value.trim() === value ? true : null,
+      `O UpSeller não confirmou o valor de ${label}.`,
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+    const saveButton = await waitForElement(
+      () => findVariantFormButton('Salvar', popover),
+      `Não encontrei o botão para salvar ${label}.`,
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+    saveButton.click();
+    await waitForElement(
+      () => !popover.isConnected || !isVisible(popover) ? true : null,
+      `O UpSeller não confirmou o salvamento de ${label}.`,
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+  }
+
+  async function createVariantAttributes(variantAttributes) {
+    const groups = VARIANT_UTILS.buildVariantAttributeGroups(variantAttributes);
+    if (!groups.length) {
+      throw new Error('A IA não identificou atributos com opções distintas suficientes para criar variantes.');
+    }
+    if (groups.length > 2) {
+      throw new Error(`O UpSeller permite no máximo dois atributos de variação neste fluxo; foram identificados ${groups.length}.`);
+    }
+
+    const sales = document.querySelector('#sales');
+    if (!sales) {
+      throw new Error('Não encontrei a seção de vendas do formulário do UpSeller.');
+    }
+    const initialAttributeCardCount = getVariantAttributeCards().length;
+
+    for (const [groupIndex, group] of groups.entries()) {
+      if (group.name.length > 30) {
+        throw new Error(`O nome do atributo “${group.name}” excede o limite de 30 caracteres do UpSeller.`);
+      }
+
+      const getAttributeCard = () => findVariantAttributeCardByName(group.name);
+      if (!getAttributeCard()) {
+        if (initialAttributeCardCount > groupIndex) {
+          throw new Error(`Já existe um atributo no UpSeller que não corresponde a “${group.name}”; não vou criar uma duplicata.`);
+        }
+
+        const cardIndex = getVariantAttributeCards().length;
+        const addAttributeButton = await waitForElement(
+          () => findVariantFormButton('Adicionar Variante', sales),
+          'Não encontrei o botão Adicionar Variante no UpSeller.',
+          FIELD_WAIT_TIMEOUT_MS,
+        );
+        addAttributeButton.click();
+        await saveVariantFormValue(group.name, `o atributo ${group.name}`);
+        await waitForElement(
+          () => getVariantAttributeCards()[cardIndex] || null,
+          `O UpSeller não criou o atributo ${group.name}.`,
+          FIELD_WAIT_TIMEOUT_MS,
+        );
+      }
+
+      for (const option of group.options) {
+        let attributeCard = getAttributeCard();
+        let variantOption = findVariantOption(attributeCard, option);
+        if (!variantOption) {
+          const addOptionButton = await waitForElement(
+            () => {
+              const card = getAttributeCard();
+              return card ? findVariantFormButton('Adicionar Opções', card) : null;
+            },
+            `Não encontrei Adicionar Opções para o atributo ${group.name}.`,
+            FIELD_WAIT_TIMEOUT_MS,
+          );
+          addOptionButton.click();
+          await saveVariantFormValue(option, `a opção ${option} do atributo ${group.name}`);
+          await waitForElement(
+            () => {
+              const card = getAttributeCard();
+              return card && findVariantOption(card, option) ? true : null;
+            },
+            `O UpSeller não confirmou a opção ${option} do atributo ${group.name}.`,
+            FIELD_WAIT_TIMEOUT_MS,
+          );
+          attributeCard = getAttributeCard();
+          variantOption = findVariantOption(attributeCard, option);
+        }
+        if (!variantOption) {
+          throw new Error(`Não encontrei a opção ${option} para selecionar no atributo ${group.name}.`);
+        }
+        if (!variantOption.checkbox.checked) {
+          variantOption.label.click();
+          await waitForElement(
+            () => {
+              const card = getAttributeCard();
+              const currentOption = card && findVariantOption(card, option);
+              return currentOption?.checkbox.checked ? true : null;
+            },
+            `O UpSeller não confirmou a seleção de ${option} no atributo ${group.name}.`,
+            FIELD_WAIT_TIMEOUT_MS,
+          );
+        }
+      }
+    }
+
+    await waitForElement(
+      () => {
+        if (!isVariantTableReady()) return null;
+        const rows = getVariantRows();
+        return rows.length ? rows : null;
+      },
+      'Os atributos foram salvos, mas o UpSeller não gerou as linhas de variação.',
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+
+    return groups;
+  }
+
+  async function fillVariantSkusAndPrices(
+    variantProducts,
+    variantColorOptions,
+    variationType,
+    variantAttributes = [],
+  ) {
+    const attributeMap = variationType === 'attributes'
+      ? VARIANT_UTILS.buildVariantAttributeMap(variantProducts, variantAttributes)
+      : null;
+    if (variationType === 'attributes' && (!attributeMap.groups.length || attributeMap.groups.length > 2)) {
+      throw new Error('Não foi possível mapear as combinações dos atributos para preencher SKUs e preços.');
+    }
+    const variantMap = attributeMap?.variants || VARIANT_UTILS.buildVariantMap(
       variantProducts,
       variantColorOptions,
       variationType,
     );
+    const attributeGroups = attributeMap?.groups || [];
     const colorLabels = [...new Set((variantColorOptions || [])
       .filter(option => option?.confidence >= 0.75 && typeof option.color === 'string')
       .map(option => VARIANT_UTILS.canonicalColor(option.color)))];
@@ -1301,7 +1515,6 @@
     if (!rows) {
       return 'Não encontrei as linhas de SKU das variantes no UpSeller; revise os SKUs e preços manualmente.';
     }
-    await ensureVariantGtinUnavailable();
     await waitForElement(
       () => {
         if (!isVariantTableReady()) return null;
@@ -1325,34 +1538,16 @@
     let missingDiscountPrices = 0;
     let missingFields = 0;
     for (const row of rows) {
-      const key = getVariantRowKey(row, variationType, colorLabels);
-      const occurrence = key === null ? 0 : (occurrencesByKey.get(key) || 0);
-      if (key !== null) occurrencesByKey.set(key, occurrence + 1);
+      const rowKey = getVariantRowKey(row, variationType, colorLabels, attributeGroups);
+      const occurrence = rowKey === null ? 0 : (occurrencesByKey.get(rowKey) || 0);
+      if (rowKey !== null) occurrencesByKey.set(rowKey, occurrence + 1);
       const findCurrentRow = () => {
         const matchingRows = getVariantRows().filter(current =>
-          getVariantRowKey(current, variationType, colorLabels) === key,
+          getVariantRowKey(current, variationType, colorLabels, attributeGroups) === rowKey,
         );
         return matchingRows[occurrence] || null;
       };
       let currentRow = findCurrentRow();
-      if (currentRow?.stockField && !currentRow.stockField.disabled && !currentRow.stockField.readOnly) {
-        if (currentRow.stockField.value !== '0') {
-          currentRow.stockField.focus();
-          setNativeValue(currentRow.stockField, '0');
-          currentRow.stockField.dispatchEvent(new Event('blur', { bubbles: true }));
-        }
-        await waitForElement(
-          () => {
-            const updatedRow = findCurrentRow();
-            return updatedRow?.stockField?.value === '0' ? true : null;
-          },
-          'O UpSeller não confirmou estoque zero para uma variante.',
-          FIELD_WAIT_TIMEOUT_MS,
-        );
-        stockZeroed += 1;
-      } else {
-        missingFields += 1;
-      }
 
       const color = ['color', 'color_quantity'].includes(variationType)
         ? resolveVariantRowColor(row.color, colorLabels)
@@ -1360,14 +1555,26 @@
       const quantity = ['quantity', 'color_quantity'].includes(variationType)
         ? VARIANT_UTILS.parseQuantity(row.quantity)
         : 0;
-      const candidate = VARIANT_UTILS.findUniqueVariant(
-        variantMap,
-        color,
-        quantity,
-        variationType,
-      );
+      const candidate = variationType === 'attributes'
+        ? VARIANT_UTILS.findUniqueVariantByAttributes(variantMap, row.optionText, attributeGroups)
+        : VARIANT_UTILS.findUniqueVariant(variantMap, color, quantity, variationType);
       if (!candidate) {
         unresolved += 1;
+        if (currentRow?.stockField && !currentRow.stockField.disabled && !currentRow.stockField.readOnly) {
+          if (currentRow.stockField.value !== '0') {
+            currentRow.stockField.focus();
+            setNativeValue(currentRow.stockField, '0');
+            currentRow.stockField.dispatchEvent(new Event('blur', { bubbles: true }));
+          }
+          await waitForElement(
+            () => findCurrentRow()?.stockField?.value === '0' ? true : null,
+            'O UpSeller não confirmou estoque zero para uma variante.',
+            FIELD_WAIT_TIMEOUT_MS,
+          );
+          stockZeroed += 1;
+        } else {
+          missingFields += 1;
+        }
         continue;
       }
       currentRow = findCurrentRow();
@@ -1376,6 +1583,22 @@
         unresolved += 1;
         continue;
       }
+      if (normalizeColorLabel(currentRow.skuField.value) !== normalizeColorLabel(candidate.sku)) {
+        currentRow.skuField.focus();
+        setNativeValue(currentRow.skuField, candidate.sku);
+        currentRow.skuField.blur();
+      }
+      await waitForElement(
+        () => {
+          const updatedRow = findCurrentRow();
+          return updatedRow?.skuField
+            && normalizeColorLabel(updatedRow.skuField.value) === normalizeColorLabel(candidate.sku)
+            ? true
+            : null;
+        },
+        `O UpSeller não confirmou o SKU ${candidate.sku}.`,
+        FIELD_WAIT_TIMEOUT_MS,
+      );
 
       const price = typeof candidate.listingPrice === 'number'
         && Number.isFinite(candidate.listingPrice)
@@ -1434,18 +1657,6 @@
       if (canSetPrice && !priceWasSet) missingFields += 1;
       if (canSetDiscount && !discountWasSet) missingFields += 1;
 
-      currentRow = findCurrentRow();
-      const currentSkuField = currentRow?.skuField;
-      if (!currentSkuField || currentSkuField.disabled || currentSkuField.readOnly) {
-        missingFields += 1;
-        unresolved += 1;
-        continue;
-      }
-      if (normalizeColorLabel(currentSkuField.value) !== normalizeColorLabel(candidate.sku)) {
-        currentSkuField.focus();
-        setNativeValue(currentSkuField, candidate.sku);
-        currentSkuField.blur();
-      }
       await waitForElement(
         () => {
           const updatedRow = findCurrentRow();
@@ -1467,10 +1678,31 @@
       if (canSetDiscount) {
         discountFilled += 1;
       }
+
+      currentRow = findCurrentRow();
+      if (currentRow?.stockField && !currentRow.stockField.disabled && !currentRow.stockField.readOnly) {
+        if (currentRow.stockField.value !== '0') {
+          currentRow.stockField.focus();
+          setNativeValue(currentRow.stockField, '0');
+          currentRow.stockField.dispatchEvent(new Event('blur', { bubbles: true }));
+        }
+        await waitForElement(
+          () => {
+            const updatedRow = findCurrentRow();
+            return updatedRow?.stockField?.value === '0' ? true : null;
+          },
+          'O UpSeller não confirmou estoque zero para uma variante.',
+          FIELD_WAIT_TIMEOUT_MS,
+        );
+        stockZeroed += 1;
+      } else {
+        missingFields += 1;
+      }
     }
 
+    await ensureVariantGtinUnavailable();
     const warnings = [];
-    if (unresolved) warnings.push(`${unresolved} linha(s) sem combinação única de cor/quantidade`);
+    if (unresolved) warnings.push(`${unresolved} linha(s) sem combinação única de atributos/cores/quantidades`);
     if (missingPrices) warnings.push(`${missingPrices} opção(ões) sem preço normal calculado`);
     if (missingDiscountPrices) warnings.push(`${missingDiscountPrices} opção(ões) sem preço com desconto calculado`);
     if (missingFields) warnings.push(`${missingFields} campo(s) de SKU/preço/estoque indisponível(is)`);
@@ -1532,6 +1764,25 @@
     await waitForElement(
       () => fields.every(field => Number(field.value.replace(',', '.')) === 0) ? true : null,
       'O UpSeller não confirmou os valores zero para quantidade e os dois limites de compra.',
+    );
+  }
+
+  async function fillVariantPurchaseLimitZero() {
+    const purchaseLimit = await waitForElement(() => {
+      const exactField = document.querySelector(PURCHASE_LIMIT_FIELD_SELECTOR);
+      if (exactField instanceof HTMLInputElement && isVisible(exactField)) return exactField;
+      return findSalesFieldByLabel(/limite de compra/i);
+    }, 'Não encontrei o campo “Limite de Compra” para as variantes.', FIELD_WAIT_TIMEOUT_MS);
+    if (purchaseLimit.disabled || purchaseLimit.readOnly) {
+      throw new Error('O campo “Limite de Compra” está bloqueado no UpSeller.');
+    }
+    if (Number(purchaseLimit.value.replace(',', '.')) !== 0) {
+      setNativeValue(purchaseLimit, '0');
+    }
+    await waitForElement(
+      () => Number(purchaseLimit.value.replace(',', '.')) === 0 ? true : null,
+      'O UpSeller não confirmou o limite de compra zero para as variantes.',
+      FIELD_WAIT_TIMEOUT_MS,
     );
   }
 
@@ -1751,6 +2002,7 @@
         color: 'Variação de cor',
         quantity: 'Variação de quantidade',
         color_quantity: 'Variação de cor e quantidade',
+        attributes: 'Variação por atributos',
       };
       const confidence = `${Math.round(decision.classificationConfidence * 100)}% de confiança`;
       status.classList.toggle('variant', decision.listingMode === 'variants');
@@ -1768,7 +2020,16 @@
         !catalogOptions.some(option => option.toLocaleLowerCase('pt-BR').includes(label.toLocaleLowerCase('pt-BR'))),
       );
       const options = [...catalogOptions, ...explicitOptions];
-      status.textContent = `Classificação da IA: ${variationLabels[decision.variationType]} (${confidence}). Opções detectadas: ${options.join(', ')}.`;
+      const attributeDetails = (decision.variantAttributes || [])
+        .map(record => `${record.sku}: ${record.attributes.map(attribute =>
+          `${attribute.name}=${attribute.value}`,
+        ).join(', ')}`);
+      const attributesStatus = attributeDetails.length
+        ? ` Atributos identificados por SKU: ${attributeDetails.join('; ')}.`
+        : decision.variationType === 'attributes'
+          ? ' A IA não confirmou valores de atributos suficientes para criar as opções automaticamente.'
+          : '';
+      status.textContent = `Classificação da IA: ${variationLabels[decision.variationType]} (${confidence}). Opções detectadas: ${options.join(', ')}.${attributesStatus}`;
     }
 
     const imageFigures = new Map();
@@ -2082,11 +2343,11 @@
                 });
                 setPanelStatus('Categoria confirmada. Selecionando a primeira promoção para habilitar os descontos das variantes…');
                 await selectFirstPromotion();
+                await fillVariantPurchaseLimitZero();
                 const colorStatus = ['color', 'color_quantity'].includes(message.variationType)
                   ? await configureColorVariants(
                     message.variantProducts,
                     message.variantColorOptions,
-                    message.variationType === 'color' ? message.variantLabels : [],
                     setPanelStatus,
                     message.variantColorWarning,
                   )
@@ -2101,19 +2362,34 @@
                 const categoryStatus = categorySelection.manuallySelected
                   ? 'Categoria selecionada manualmente.'
                   : `Categoria selecionada (${categorySelection.path.join(' > ')}).`;
-                setPanelStatus([categoryStatus, colorStatus, quantityStatus].filter(Boolean).join(' '));
+                const attributeDetails = (message.variantAttributes || [])
+                  .map(record => `${record.sku}: ${record.attributes.map(attribute =>
+                    `${attribute.name}=${attribute.value}`,
+                  ).join(', ')}`);
+                const attributesStatus = attributeDetails.length
+                  ? `Atributos identificados por SKU: ${attributeDetails.join('; ')}.`
+                  : message.variationType === 'attributes'
+                    ? 'A IA não confirmou valores de atributos suficientes para criar as opções automaticamente.'
+                    : '';
+                setPanelStatus([categoryStatus, colorStatus, quantityStatus, attributesStatus].filter(Boolean).join(' '));
+                if (message.variationType === 'attributes') {
+                  setPanelStatus('Criando os atributos e as opções identificados pela IA no UpSeller…');
+                  await createVariantAttributes(message.variantAttributes);
+                  setPanelStatus(`Atributos e opções criados (${message.variantAttributes.length} SKUs analisados).`);
+                }
                 setPanelStatus('Preenchendo o SKU base e vinculando a primeira sugestão do UpSeller…');
                 await fillVariantBaseSku(message.baseSku || message.sku);
-                setPanelStatus('SKU base vinculado. Associando SKUs e preços por cor e quantidade…');
+                setPanelStatus('SKU base vinculado. Associando SKUs e preços às combinações confirmadas…');
                 const skuStatus = await fillVariantSkusAndPrices(
                   message.variantProducts,
                   message.variantColorOptions,
                   message.variationType,
+                  message.variantAttributes,
                 );
                 panel.setPriceStatus(`Preço normal calculado por SKU e kit. ${skuStatus}`);
                 priceFillStarted = true;
                 priceFillPromise = Promise.resolve();
-                setPanelStatus(`Variantes preparadas. ${[colorStatus, quantityStatus, skuStatus].filter(Boolean).join(' ')} O envio e as imagens continuam em paralelo.`);
+                setPanelStatus(`Variantes preparadas. ${[colorStatus, quantityStatus, attributesStatus, skuStatus].filter(Boolean).join(' ')} O envio e as imagens continuam em paralelo.`);
               } catch (error) {
                 const errorMessage = error.message || 'Não foi possível preparar o formulário de variantes.';
                 fillErrorMessage = `A preparação das variantes foi interrompida: ${errorMessage}`;
@@ -2140,6 +2416,7 @@
               setPanelStatus('Categoria confirmada. Selecionando a primeira promoção…');
               await selectFirstPromotion();
               await fillSalesZeroFields();
+              await ensureSimpleGtinUnavailable();
               port.postMessage({ type: 'category-complete', path: categorySelection.path });
               setPanelStatus('Primeira promoção selecionada. Preenchendo preço e envio enquanto as imagens são geradas…');
             } catch (error) {

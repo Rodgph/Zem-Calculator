@@ -163,7 +163,7 @@ function validateProduct(product) {
     if (
       !family
       || typeof family !== 'object'
-      || family.type !== 'color'
+      || !['color', 'variant'].includes(family.type)
       || typeof family.baseSku !== 'string'
       || !family.baseSku.trim()
       || !Array.isArray(family.skus)
@@ -230,7 +230,7 @@ async function runGeneration(port, product, onListing) {
       || !Array.isArray(listing.imagePrompts)
       || listing.imagePrompts.length !== 9
       || !['simple', 'variants'].includes(listing.listingMode)
-      || !['none', 'color', 'quantity', 'color_quantity'].includes(listing.variationType)
+      || !['none', 'color', 'quantity', 'color_quantity', 'attributes'].includes(listing.variationType)
       || !Array.isArray(listing.variantProducts)
       || listing.variantProducts.some(candidate =>
         !candidate
@@ -258,6 +258,19 @@ async function runGeneration(port, product, onListing) {
       )
       || !Array.isArray(listing.variantLabels)
       || listing.variantLabels.some(label => typeof label !== 'string' || !label.trim())
+      || (listing.variantAttributes !== undefined
+        && (!Array.isArray(listing.variantAttributes)
+          || listing.variantAttributes.some(record =>
+            !record
+            || typeof record.sku !== 'string'
+            || !record.sku.trim()
+            || !Array.isArray(record.attributes)
+            || record.attributes.some(attribute =>
+              !attribute
+              || typeof attribute.name !== 'string'
+              || !attribute.name.trim()
+              || typeof attribute.value !== 'string'
+              || !attribute.value.trim()))))
       || (listing.variantColorOptions !== undefined
         && (!Array.isArray(listing.variantColorOptions)
           || listing.variantColorOptions.some(option =>
@@ -300,6 +313,7 @@ async function runGeneration(port, product, onListing) {
         variationType: listing.variationType,
         variantProducts,
         variantLabels: listing.variantLabels,
+        variantAttributes: listing.variantAttributes || [],
         variantColorOptions: listing.variantColorOptions || [],
         variantColorWarning: typeof listing.variantColorWarning === 'string'
           ? listing.variantColorWarning
@@ -325,6 +339,7 @@ async function runGeneration(port, product, onListing) {
       variationType: listing.variationType,
       variantProducts,
       variantLabels: listing.variantLabels,
+      variantAttributes: listing.variantAttributes || [],
       variantColorOptions: listing.variantColorOptions || [],
       variantColorWarning: typeof listing.variantColorWarning === 'string'
         ? listing.variantColorWarning

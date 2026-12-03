@@ -289,6 +289,15 @@ h2 { font-size: 21px; }
 .products-table tbody tr:hover { background: rgba(255,255,255,.045); }
 .product-name-cell { min-width: 220px; }
 .product-ident { display: flex; align-items: center; gap: 10px; }
+.drag-product-control { position: relative; display: flex; flex: 0 0 24px; }
+.drag-product-handle { display: grid; flex: 0 0 24px; place-items: center; width: 24px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 6px; color: #a5b0c1; background: transparent; font-size: 15px; letter-spacing: -3px; cursor: grab; }
+.drag-product-handle:hover { border-color: var(--border); color: var(--green); background: rgba(255,255,255,.06); }
+.drag-product-handle:active { cursor: grabbing; }
+.unlink-manual-variant-handle { color: #f0a6a6; cursor: pointer; font-size: 18px; letter-spacing: 0; }
+.unlink-manual-variant-handle:hover, .unlink-manual-variant-handle:focus-visible { border-color: rgba(240,166,166,.4); color: #ffd2d2; background: rgba(255,255,255,.08); outline: none; }
+.product-dragging { opacity: .48; }
+.product-drop-target { outline: 2px dashed rgba(145,240,202,.72); outline-offset: -3px; background: rgba(55,155,119,.14) !important; }
+.product-drop-hint { color: var(--green) !important; font-size: 10px !important; }
 .listing-created-checkbox { display: grid; flex: 0 0 18px; place-items: center; width: 18px; height: 18px; cursor: pointer; }
 .listing-created-checkbox input { width: 16px; height: 16px; margin: 0; accent-color: var(--green); cursor: pointer; }
 .listing-created-checkbox input:disabled { cursor: wait; opacity: .6; }
