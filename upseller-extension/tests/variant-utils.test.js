@@ -11,12 +11,10 @@ const {
   parseQuantity,
 } = require('../variant-utils.js');
 
-test('maps kit quantity to UpSeller size when quantity is not a native attribute', () => {
+test('keeps kit quantity distinct from a product size attribute', () => {
   assert.deepEqual(getUpSellerAttributeAliases('Quantidade'), [
     'quantidade',
     'quantity',
-    'tamanho',
-    'size',
   ]);
 });
 

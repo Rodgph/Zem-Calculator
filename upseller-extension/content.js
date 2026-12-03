@@ -912,17 +912,6 @@
 
     const sales = document.querySelector('#sales');
     if (!sales) throw new Error('Não encontrei a seção de vendas do formulário do UpSeller.');
-    const platformAttributeName = attributeName === 'Quantidade' ? 'Tamanho' : attributeName;
-    const platformAttributeButton = findVariantFormButton(platformAttributeName, sales);
-    if (platformAttributeButton) {
-      platformAttributeButton.click();
-      return waitForElement(
-        findCard,
-        `O UpSeller não adicionou o atributo ${platformAttributeName}.`,
-        FIELD_WAIT_TIMEOUT_MS,
-      );
-    }
-
     const addAttributeButton = await waitForElement(
       () => findVariantFormButton('Adicionar Variante', sales),
       `Não encontrei o botão para adicionar o atributo ${attributeName} no UpSeller.`,

@@ -39,9 +39,7 @@
   function getUpSellerAttributeAliases(attributeName) {
     const name = normalizeLabel(attributeName);
     if (['cor', 'color', 'colour'].includes(name)) return ['cor', 'color', 'colour'];
-    if (['quantidade', 'quantity'].includes(name)) {
-      return ['quantidade', 'quantity', 'tamanho', 'size'];
-    }
+    if (['quantidade', 'quantity'].includes(name)) return ['quantidade', 'quantity'];
     return [name];
   }
 
