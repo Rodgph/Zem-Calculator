@@ -1228,7 +1228,7 @@ async function generateAndStoreImage(prompt: unknown, imageUrls: string[]) {
     throw new FunctionError(400, 'Image prompt is invalid.');
   }
   const productOnlyInstruction = [
-    'Preserve the exact product identity from the reference photos: shape, proportions, colors, materials, surface details, and real components. Do not invent or remove product features.',
+    'Preserve the exact product identity from the reference photos: shape, proportions, materials, surface details, and real components. Apply only explicitly requested variation changes from the prompt, such as a specified color or exact unit count; keep all unrequested product details unchanged. Do not invent or remove product features.',
     'Follow this image’s specific shot direction; do not force every image into the same angle, framing, or white-background setup.',
     'The product must remain the clear subject. A hand or contextual object may appear only when the shot direction calls for it, must not obscure the product, and must not imply unverified compatibility or included accessories.',
     'Do not show shipping cartons, import boxes, freight bags, labels, barcodes, Chinese writing, warehouse scenes, or product packaging, even if they appear in a reference photo.',
