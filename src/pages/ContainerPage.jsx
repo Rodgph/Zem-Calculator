@@ -28,7 +28,13 @@ import {
   getUpsellerPromotionPrice,
   parseAmount,
 } from '../lib/pricing.js';
-import { publicImageUrl, removeImages, uploadImage, uploadReferenceCrop } from '../lib/images.js';
+import {
+  fingerprintReferenceImages,
+  publicImageUrl,
+  removeImages,
+  uploadImage,
+  uploadReferenceCrop,
+} from '../lib/images.js';
 import {
   compareProductsByCode,
   getSkuVariationMap,
@@ -1565,6 +1571,15 @@ export default function ContainerPage({
         : item));
 
       const referenceImageUrls = [];
+      let imageReferenceFingerprint = null;
+      try {
+        imageReferenceFingerprint = await fingerprintReferenceImages(values.referenceImages);
+      } catch (error) {
+        onNotice(
+          `Não foi possível preparar o reaproveitamento das imagens; esta solicitação seguirá sem cache. ${error.message || ''}`,
+          'error',
+        );
+      }
       for (const referenceImage of values.referenceImages) {
         const uploaded = await uploadReferenceCrop(referenceImage);
         temporaryImagePaths.push(uploaded.path);
@@ -1580,6 +1595,7 @@ export default function ContainerPage({
         sku: product.sku || '',
         preferredCategoryPath,
         images: referenceImageUrls,
+        imageReferenceFingerprint,
         temporaryImagePaths,
         skuFamily,
         relatedProducts: candidateProducts.map(candidate => {

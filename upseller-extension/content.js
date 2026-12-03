@@ -229,23 +229,69 @@
     return /a partir de web/i.test(label);
   }
 
-  function findImageLinkMenuItem() {
-    const menuItem = Array.from(document.querySelectorAll('li, [role="menuitem"]'))
-      .find(element => isVisible(element) && isImageLinkMenuItem(element));
-    if (menuItem) return menuItem;
+  function getMenuItemDistanceFromTrigger(menuItem, trigger) {
+    const triggerBounds = trigger.getBoundingClientRect();
+    const menuRoot = menuItem.closest('[role="menu"], .ant-dropdown, .ant-dropdown-menu, ul')
+      || menuItem;
+    const menuBounds = menuRoot.getBoundingClientRect();
+    const horizontalGap = Math.max(
+      0,
+      menuBounds.left - triggerBounds.right,
+      triggerBounds.left - menuBounds.right,
+    );
+    const verticalGap = Math.max(
+      0,
+      menuBounds.top - triggerBounds.bottom,
+      triggerBounds.top - menuBounds.bottom,
+    );
+    return horizontalGap + verticalGap;
+  }
 
-    return Array.from(document.querySelectorAll(
-      'body > div > div > div > ul > li:nth-child(2)',
-    )).find(isVisible) || null;
+  function findNearestMenuItem(items, trigger) {
+    if (!items.length) return null;
+    if (!trigger || items.length === 1) return items[0];
+    return items.reduce((nearest, item) =>
+      getMenuItemDistanceFromTrigger(item, trigger)
+        < getMenuItemDistanceFromTrigger(nearest, trigger)
+        ? item
+        : nearest,
+    );
+  }
+
+  function findImageLinkMenuItem(trigger = null) {
+    const matchingItems = Array.from(document.querySelectorAll('li, [role="menuitem"]'))
+      .filter(element => isVisible(element) && isImageLinkMenuItem(element));
+    if (matchingItems.length) return findNearestMenuItem(matchingItems, trigger);
+
+    const fallbackItems = Array.from(document.querySelectorAll('body > div > div > div > ul'))
+      .filter(isVisible)
+      .map(menu => Array.from(menu.children)[1])
+      .filter(element => element && isVisible(element));
+    return findNearestMenuItem(fallbackItems, trigger);
+  }
+
+  async function closeImageLinkDialog(dialog) {
+    const closeButton = dialog.container.querySelector(
+      '.ant-modal-close, [aria-label="Close"], [aria-label="Fechar"]',
+    );
+    if (!closeButton) {
+      throw new Error('Não encontrei como fechar o diálogo anterior de imagem com segurança.');
+    }
+    closeButton.click();
+    await waitForElement(
+      () => findImageLinkDialog() ? null : true,
+      'O diálogo anterior de imagem não fechou no UpSeller.',
+      IMAGE_LINK_WAIT_TIMEOUT_MS,
+    );
   }
 
   async function openImageLinkDialogFromTrigger(trigger) {
     const existingDialog = findImageLinkDialog();
-    if (existingDialog) return existingDialog;
+    if (existingDialog) await closeImageLinkDialog(existingDialog);
 
     trigger.click();
     const menuItem = await waitForElement(
-      findImageLinkMenuItem,
+      () => findImageLinkMenuItem(trigger),
       'O menu da imagem da variante não abriu no UpSeller.',
       IMAGE_LINK_WAIT_TIMEOUT_MS,
     );
@@ -360,33 +406,33 @@
       );
     }
 
-    async function addGeneratedImageByLink(url) {
-      const dialog = await openImageLinkDialog();
-      return submitImageLink(url, dialog);
-    }
-
-    async function addGeneratedVariantImageByLink(job, url) {
-      const card = findVariantAttributeCard(job.attributeName);
-      if (!card) throw new Error(`Não encontrei o atributo ${job.attributeName} no UpSeller.`);
-      const previousImageCount = card.querySelectorAll('img').length;
-      const trigger = await waitForElement(
-        () => findVariantImageUploadTrigger(job),
-        `Não encontrei o espaço da imagem para a variante ${job.optionLabel}.`,
-        FIELD_WAIT_TIMEOUT_MS,
-      );
-      const dialog = await openImageLinkDialogFromTrigger(trigger);
-      await submitImageLink(url, dialog, false, () => {
-        const currentCard = findVariantAttributeCard(job.attributeName);
-        return Boolean(currentCard && currentCard.querySelectorAll('img').length > previousImageCount);
-      });
-    }
-
     menuItem.click();
     return waitForElement(
       findImageLinkDialog,
       'O campo de links de imagem não abriu no UpSeller.',
       IMAGE_LINK_WAIT_TIMEOUT_MS,
     );
+  }
+
+  async function addGeneratedImageByLink(url) {
+    const dialog = await openImageLinkDialog();
+    return submitImageLink(url, dialog);
+  }
+
+  async function addGeneratedVariantImageByLink(job, url) {
+    const card = findVariantAttributeCard(job.attributeName);
+    if (!card) throw new Error(`Não encontrei o atributo ${job.attributeName} no UpSeller.`);
+    const previousImageCount = card.querySelectorAll('img').length;
+    const trigger = await waitForElement(
+      () => findVariantImageUploadTrigger(job),
+      `Não encontrei o espaço da imagem para a variante ${job.optionLabel}.`,
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+    const dialog = await openImageLinkDialogFromTrigger(trigger);
+    await submitImageLink(url, dialog, false, () => {
+      const currentCard = findVariantAttributeCard(job.attributeName);
+      return Boolean(currentCard && currentCard.querySelectorAll('img').length > previousImageCount);
+    });
   }
 
   async function submitImageLink(url, dialog, trackListingImageCount = true, confirmAdded = null) {
@@ -947,6 +993,19 @@
   function findVariantImageUploadTrigger(job) {
     const card = findVariantAttributeCard(job.attributeName);
     if (!card) return null;
+    const optionLabel = normalizeColorLabel(job.optionLabel);
+    const optionItem = Array.from(
+      card.querySelectorAll('.images_box .page_edit_img_container li'),
+    ).find(item => {
+      const caption = item.querySelector('p[title], p.text');
+      return normalizeColorLabel(caption?.getAttribute('title') || caption?.textContent)
+        === optionLabel;
+    });
+    const optionTrigger = optionItem?.querySelector(
+      '.page_edit_img_item.ant-dropdown-trigger, .page_edit_img_item, .ant-dropdown-trigger',
+    );
+    if (optionTrigger && isVisible(optionTrigger) && !optionTrigger.disabled) return optionTrigger;
+
     const heading = Array.from(card.querySelectorAll('span, div, strong, label'))
       .find(element =>
         !element.children.length
@@ -954,7 +1013,6 @@
       );
     if (!heading) return null;
 
-    const optionLabel = normalizeColorLabel(job.optionLabel);
     const captions = Array.from(card.querySelectorAll('span, div, strong, label, p'))
       .filter(element =>
         isVisible(element)
@@ -2021,6 +2079,9 @@
         .image-progress-label { margin: -8px 0 0; color: #94a3b8; font-size: 12px; }
         .image-insertion-status { margin: -8px 0 0; color: #a7f3d0; font-size: 12px; }
         .image-insertion-status.error { color: #fca5a5; }
+        .variant-image-section { display: grid; gap: 8px; }
+        .variant-image-section[hidden] { display: none; }
+        .variant-image-section h3 { margin: 0; font-size: 13px; }
         label { display: grid; gap: 5px; font-weight: 650; }
         textarea { width: 100%; padding: 9px; resize: vertical; border: 1px solid #475569; border-radius: 6px; color: #f8fafc; background: #1e293b; font: inherit; }
         .images { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -2043,7 +2104,7 @@
           <p class="price-status" role="status" aria-live="polite">Preço normal: Venda Shopee + R$ 35,00; preço promocional: Venda Shopee. Ambos ajustados para terminar em ,99.</p>
           <p class="shipping-status" role="status" aria-live="polite">Peso e dimensões são estimativas da IA; revise antes de publicar.</p>
           <progress class="image-progress" max="9" value="0" aria-label="Progresso da geração de imagens"></progress>
-          <p class="image-progress-label" aria-live="polite">0 de 9 imagens geradas (0%)</p>
+          <p class="image-progress-label" aria-live="polite">0 de 9 imagens prontas (0%)</p>
           <p class="image-insertion-status" role="status" aria-live="polite">As imagens serão geradas em paralelo e adicionadas após o preenchimento dos demais campos.</p>
           <label>Título<textarea class="title" rows="2" readonly></textarea></label>
           <label>Descrição<textarea class="description" rows="5" readonly></textarea></label>
@@ -2051,8 +2112,12 @@
             <button class="copy-title" type="button">Copiar título</button>
             <button class="copy-description" type="button">Copiar descrição</button>
           </div>
-          <p class="hint">Revise o conteúdo antes de usá-lo. Até três imagens são geradas em paralelo; cada link é enviado ao UpSeller assim que a respectiva imagem fica pronta. Cada imagem tem limite de 140 segundos por tentativa e uma nova tentativa automática. A geração consome créditos da sua conta OpenAI.</p>
+          <p class="hint">Revise o conteúdo antes de usá-lo. Até duas imagens são processadas em paralelo; imagens já prontas para o mesmo produto, opção e referências são reutilizadas sem nova geração. Cada link é enviado ao UpSeller assim que a imagem fica pronta. Cada imagem tem limite de 140 segundos por tentativa e uma nova tentativa automática. Imagens novas consomem créditos da sua conta OpenAI.</p>
           <div class="images" aria-label="Imagens geradas"></div>
+          <section class="variant-image-section" aria-label="Imagens das variantes" hidden>
+            <h3>Imagens das Variantes</h3>
+            <div class="variant-images images"></div>
+          </section>
         </div>
       </section>
     `;
@@ -2107,6 +2172,8 @@
     }
 
     const imageFigures = new Map();
+    const variantImageFigures = new Map();
+    const variantImageJobs = new Map();
     const startedImages = new Map();
     let imageTimerId = null;
 
@@ -2172,7 +2239,7 @@
       if (imageTimerId === null) imageTimerId = window.setInterval(updateImageTimers, 1000);
     }
 
-    function finishImage(index, url, durationMs) {
+    function finishImage(index, url, durationMs, cacheHit = false, cacheWarning = '') {
       if (panelClosed || !Number.isInteger(index) || index < 0 || index >= 9) return;
       const figure = getImageFigure(index);
       figure.querySelector('.image-placeholder')?.remove();
@@ -2190,8 +2257,13 @@
       const elapsedSeconds = Number.isFinite(durationMs)
         ? durationMs / 1000
         : (Date.now() - (startedImages.get(index) || Date.now())) / 1000;
-      figure.querySelector('.image-timing').textContent =
-        `Imagem ${index + 1}: concluída em ${formatDuration(elapsedSeconds)}`;
+      const timing = figure.querySelector('.image-timing');
+      timing.textContent = cacheHit
+        ? `Imagem ${index + 1}: reutilizada do cache`
+        : cacheWarning
+          ? `Imagem ${index + 1}: cache indisponível; imagem gerada`
+          : `Imagem ${index + 1}: concluída em ${formatDuration(elapsedSeconds)}`;
+      if (cacheWarning) timing.title = cacheWarning;
       startedImages.delete(index);
       updateImageTimers();
       stopImageTimerIfIdle();
@@ -2217,13 +2289,93 @@
       stopImageTimerIfIdle();
     }
 
+    function setVariantImageJobs(jobs) {
+      const section = root.querySelector('.variant-image-section');
+      const imageList = root.querySelector('.variant-images');
+      imageList.replaceChildren();
+      variantImageFigures.clear();
+      variantImageJobs.clear();
+      (jobs || []).forEach(job => {
+        if (
+          typeof job?.id !== 'string'
+          || typeof job.attributeName !== 'string'
+          || typeof job.optionLabel !== 'string'
+        ) return;
+        const figure = document.createElement('figure');
+        figure.dataset.variantImageId = job.id;
+        figure.dataset.attributeName = job.attributeName;
+        figure.dataset.optionLabel = job.optionLabel;
+        const placeholder = document.createElement('div');
+        placeholder.className = 'image-placeholder';
+        placeholder.textContent = 'Aguardando…';
+        const timing = document.createElement('figcaption');
+        timing.className = 'image-timing';
+        timing.textContent = `${job.attributeName}: ${job.optionLabel} — aguardando`;
+        figure.append(placeholder, timing);
+        imageList.append(figure);
+        variantImageFigures.set(job.id, figure);
+        variantImageJobs.set(job.id, job);
+      });
+      section.hidden = variantImageJobs.size === 0;
+    }
+
+    function startVariantImage(jobId, attempt = 1) {
+      const job = variantImageJobs.get(jobId);
+      const figure = variantImageFigures.get(jobId);
+      if (!job || !figure) return;
+      const placeholder = figure.querySelector('.image-placeholder');
+      placeholder.textContent = attempt > 1 ? 'Reiniciando…' : 'Gerando…';
+      placeholder.classList.remove('error');
+      figure.querySelector('.image-timing').textContent =
+        `${job.attributeName}: ${job.optionLabel} — ${attempt > 1 ? 'nova tentativa' : 'gerando'}`;
+    }
+
+    function finishVariantImage(jobId, url, durationMs, cacheHit = false, cacheWarning = '') {
+      const job = variantImageJobs.get(jobId);
+      const figure = variantImageFigures.get(jobId);
+      if (!job || !figure) return;
+      figure.querySelector('.image-placeholder')?.remove();
+      const image = document.createElement('img');
+      image.src = url;
+      image.alt = `Imagem da variante ${job.attributeName}: ${job.optionLabel}`;
+      const download = document.createElement('a');
+      download.href = url;
+      download.download = `variante-${jobId}.jpg`;
+      download.textContent = `Baixar ${job.optionLabel}`;
+      figure.prepend(image);
+      figure.append(download);
+      const elapsedSeconds = Number.isFinite(durationMs) ? durationMs / 1000 : 0;
+      const timing = figure.querySelector('.image-timing');
+      timing.textContent = cacheHit
+        ? `${job.attributeName}: ${job.optionLabel} — reutilizada do cache`
+        : cacheWarning
+          ? `${job.attributeName}: ${job.optionLabel} — cache indisponível; imagem gerada`
+          : `${job.attributeName}: ${job.optionLabel} — concluída em ${formatDuration(elapsedSeconds)}`;
+      if (cacheWarning) timing.title = cacheWarning;
+    }
+
+    function failVariantImage(jobId, durationMs, errorMessage = '') {
+      const job = variantImageJobs.get(jobId);
+      const figure = variantImageFigures.get(jobId);
+      if (!job || !figure) return;
+      const placeholder = figure.querySelector('.image-placeholder');
+      placeholder.textContent = 'Falha ao gerar';
+      placeholder.classList.add('error');
+      if (errorMessage) placeholder.title = errorMessage;
+      const elapsedSeconds = Number.isFinite(durationMs) ? durationMs / 1000 : 0;
+      const timing = figure.querySelector('.image-timing');
+      timing.textContent =
+        `${job.attributeName}: ${job.optionLabel} — falhou após ${formatDuration(elapsedSeconds)}`;
+      if (errorMessage) timing.title = errorMessage;
+    }
+
     function setImageProgress(completed) {
       if (panelClosed) return;
       const count = Math.max(0, Math.min(9, completed));
       const percent = Math.round((count / 9) * 100);
       root.querySelector('.image-progress').value = count;
       root.querySelector('.image-progress-label').textContent =
-        `${count} de 9 imagens geradas (${percent}%)`;
+        `${count} de 9 imagens prontas (${percent}%)`;
     }
 
     function setImageInsertionStatus(message, isError = false) {
@@ -2271,10 +2423,14 @@
       setPriceStatus,
       setShippingStatus,
       setImageProgress,
+      setVariantImageJobs,
       setImageInsertionStatus,
       startImage,
       finishImage,
       failImage,
+      startVariantImage,
+      finishVariantImage,
+      failVariantImage,
     };
   }
 
@@ -2286,7 +2442,8 @@
     const variantImageJobs = new Map();
     const generatedVariantImageUrls = new Map();
     const queuedVariantImageIds = new Set();
-    const variantImageErrors = [];
+    const variantImageGenerationErrors = [];
+    const variantImageInsertionErrors = [];
     let shippingFillPromise = Promise.resolve();
     let priceFillPromise = Promise.resolve();
     let imageInsertionQueue = Promise.resolve();
@@ -2352,7 +2509,7 @@
           );
         } catch (error) {
           const message = error.message || `Não foi possível adicionar a imagem de ${job.optionLabel}.`;
-          variantImageErrors.push({ ...job, message });
+          variantImageInsertionErrors.push({ ...job, message });
           panel.setImageInsertionStatus(
             `Imagem da variante ${job.optionLabel} não adicionada: ${message}`,
             true,
@@ -2407,21 +2564,41 @@
         await Promise.all([imageInsertionQueue, shippingFillPromise, priceFillPromise]);
         const generatedCount = generatedImageUrls.filter(url => typeof url === 'string').length;
         if (generationError) {
+          const variantGenerationSummary = variantImageGenerationErrors.length
+            ? ` Falha ao gerar imagem(ns) de variante: ${[...new Set(
+              variantImageGenerationErrors.map(({ optionLabel }) => optionLabel),
+            )].join(', ')}.`
+            : '';
+          const variantInsertionSummary = variantImageInsertionErrors.length
+            ? ` Falha ao inserir imagem(ns) de variante: ${[...new Set(
+              variantImageInsertionErrors.map(({ optionLabel }) => optionLabel),
+            )].join(', ')}.`
+            : '';
           panel.setImageInsertionStatus(
-            `${imagesInserted} de ${generatedCount} imagens geradas foram adicionadas ao UpSeller.`,
-            imageInsertionErrors.length > 0,
+            `${imagesInserted} de ${generatedCount} imagens gerais geradas foram adicionadas ao UpSeller.${variantGenerationSummary}${variantInsertionSummary}`,
+            imageInsertionErrors.length > 0
+              || variantImageGenerationErrors.length > 0
+              || variantImageInsertionErrors.length > 0,
           );
           panel.setStatus(
-            `Geração concluída com falhas: ${generatedCount} de 9 imagens geradas; ${imagesInserted} adicionadas. ${generationError}`,
+            `Geração concluída com falhas: ${generatedCount} de 9 imagens gerais; ${imagesInserted} adicionadas.${variantGenerationSummary}${variantInsertionSummary} ${generationError}`,
             true,
           );
-        } else if (imageInsertionErrors.length > 0 || variantImageErrors.length > 0) {
+        } else if (
+          imageInsertionErrors.length > 0
+          || variantImageGenerationErrors.length > 0
+          || variantImageInsertionErrors.length > 0
+        ) {
           const failedIndexes = imageInsertionErrors.map(({ index }) => index + 1).join(', ');
-          const failedOptions = [...new Set(variantImageErrors.map(({ optionLabel }) => optionLabel))]
-            .join(', ');
+          const failedGenerationOptions = [...new Set(
+            variantImageGenerationErrors.map(({ optionLabel }) => optionLabel),
+          )].join(', ');
+          const failedInsertionOptions = [...new Set(
+            variantImageInsertionErrors.map(({ optionLabel }) => optionLabel),
+          )].join(', ');
           const insertionReasons = [
             imageInsertionErrors[0]?.message,
-            variantImageErrors[0]?.message,
+            variantImageInsertionErrors[0]?.message,
           ].filter(Boolean);
           const insertionReason = [...new Set(insertionReasons)].join(' ');
           const insertionWarnings = [];
@@ -2430,9 +2607,14 @@
               `${imagesInserted} de 9 imagens gerais adicionadas; falha nas imagens ${failedIndexes}`,
             );
           }
-          if (variantImageErrors.length) {
+          if (variantImageGenerationErrors.length) {
             insertionWarnings.push(
-              `${variantImagesInserted} imagem(ns) de variante adicionada(s); falhou: ${failedOptions}`,
+              `falha ao gerar imagem de variante: ${failedGenerationOptions}`,
+            );
+          }
+          if (variantImageInsertionErrors.length) {
+            insertionWarnings.push(
+              `${variantImagesInserted} imagem(ns) de variante adicionada(s); falha ao inserir: ${failedInsertionOptions}`,
             );
           }
           panel.setImageInsertionStatus(
@@ -2442,6 +2624,8 @@
           panel.setStatus(
             insertionReason
               ? `Anúncio preparado, mas algumas imagens falharam ao adicionar: ${insertionReason.slice(0, 180)}`
+              : failedGenerationOptions
+                ? `Não foi possível gerar imagens para estas variantes: ${failedGenerationOptions}.`
               : 'Anúncio preparado, mas algumas imagens precisam ser adicionadas manualmente.',
             true,
           );
@@ -2480,6 +2664,7 @@
               && typeof job.optionLabel === 'string'
             ) variantImageJobs.set(job.id, job);
           });
+          panel.setVariantImageJobs(message.variantImageJobs || []);
           panel.root.querySelector('.title').value = message.title;
           panel.root.querySelector('.description').value = message.description;
           panel.setListingDecision(message);
@@ -2595,7 +2780,13 @@
             enqueueImageInsertion(message.index, message.url);
           }
           panel.setImageProgress(generatedImageUrls.filter(url => typeof url === 'string').length);
-          panel.finishImage(message.index, message.url, message.durationMs);
+          panel.finishImage(
+            message.index,
+            message.url,
+            message.durationMs,
+            message.cacheHit === true,
+            message.cacheWarning || '',
+          );
         }
         if (message.type === 'image-error') {
           panel.failImage(message.index, message.durationMs, message.message);
@@ -2605,20 +2796,31 @@
           );
         }
         if (message.type === 'variant-image-start') {
+          panel.startVariantImage(message.jobId, message.attempt);
           setPanelStatus(`Gerando imagem da variante ${message.optionLabel}…`);
         }
         if (message.type === 'variant-image') {
           if (typeof message.jobId === 'string' && typeof message.url === 'string') {
             generatedVariantImageUrls.set(message.jobId, message.url);
+            panel.finishVariantImage(
+              message.jobId,
+              message.url,
+              message.durationMs,
+              message.cacheHit === true,
+              message.cacheWarning || '',
+            );
             enqueueReadyVariantImages();
           }
         }
         if (message.type === 'variant-image-error') {
-          variantImageErrors.push({
+          const error = {
+            jobId: message.jobId,
             attributeName: message.attributeName || '',
             optionLabel: message.optionLabel || message.jobId || 'opção',
             message: message.message || 'Falha ao gerar a imagem da variante.',
-          });
+          };
+          variantImageGenerationErrors.push(error);
+          panel.failVariantImage(error.jobId, message.durationMs, error.message);
         }
         if (message.type === 'shipping-details') {
           shippingFillStarted = true;

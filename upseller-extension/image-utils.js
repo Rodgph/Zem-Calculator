@@ -7,6 +7,21 @@
     .trim()
     .replace(/\s+/g, ' ');
 
+  function buildImageCacheIdentity(productSku, imageSlot, referenceFingerprint = null) {
+    if (typeof productSku !== 'string' || !productSku.trim()) return null;
+    const slot = normalizeLabel(imageSlot).replace(/\s+/g, '-');
+    if (!slot) return null;
+
+    const identity = {
+      sku: productSku.normalize('NFKC').trim().toLocaleUpperCase('pt-BR'),
+      slot,
+    };
+    if (typeof referenceFingerprint === 'string' && referenceFingerprint) {
+      identity.referenceFingerprint = referenceFingerprint;
+    }
+    return identity;
+  }
+
   const standardColorLabels = new Map([
     ['branco', 'Branco'],
     ['white', 'Branco'],
@@ -241,7 +256,7 @@
     }
   }
 
-  const api = { buildVariantImageJobs, withRetry, withTimeout };
+  const api = { buildImageCacheIdentity, buildVariantImageJobs, withRetry, withTimeout };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   } else {

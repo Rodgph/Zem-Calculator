@@ -1,6 +1,111 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildVariantImageJobs, withRetry, withTimeout } = require('../image-utils.js');
+const {
+  buildImageCacheIdentity,
+  buildVariantImageJobs,
+  withRetry,
+  withTimeout,
+} = require('../image-utils.js');
+
+test('builds v2 storage paths from product and slot while retaining v1 lookup paths', async () => {
+  const { buildImageCacheObjectPath } = await import(
+    '../../supabase/functions/generate-listing/image-cache.mjs'
+  );
+  const identity = { sku: 'SKU-1188', slot: 'listing-1', referenceFingerprint: 'a'.repeat(64) };
+  const path = await buildImageCacheObjectPath(identity, ['https://temporary.example/one.jpg'], 'v2');
+
+  assert.equal(
+    await buildImageCacheObjectPath(
+      { ...identity, referenceFingerprint: 'b'.repeat(64) },
+      ['https://temporary.example/another-run.jpg'],
+      'v2',
+    ),
+    path,
+  );
+  assert.notEqual(
+    await buildImageCacheObjectPath({ ...identity, slot: 'listing-2' }, [], 'v2'),
+    path,
+  );
+  assert.notEqual(
+    await buildImageCacheObjectPath({ ...identity, sku: 'SKU-1189' }, [], 'v2'),
+    path,
+  );
+  assert.notEqual(
+    await buildImageCacheObjectPath(identity, ['https://temporary.example/one.jpg'], 'v1'),
+    await buildImageCacheObjectPath(
+      { ...identity, referenceFingerprint: 'b'.repeat(64) },
+      ['https://temporary.example/one.jpg'],
+      'v1',
+    ),
+  );
+  assert.notEqual(
+    await buildImageCacheObjectPath(
+      { sku: identity.sku, slot: identity.slot },
+      ['https://images.example.com/one.jpg'],
+      'v2',
+    ),
+    await buildImageCacheObjectPath(
+      { sku: identity.sku, slot: identity.slot },
+      ['https://images.example.com/two.jpg'],
+      'v1',
+    ),
+  );
+  assert.notEqual(
+    await buildImageCacheObjectPath({ sku: identity.sku, slot: identity.slot }, [
+      'https://images.example.com/one.jpg',
+    ], 'v1'),
+    path,
+  );
+});
+
+test('bounds cache lookup latency and returns a generation fallback warning', async () => {
+  const { readCachedImageWithTimeout } = await import(
+    '../../supabase/functions/generate-listing/image-cache.mjs'
+  );
+  const result = await readCachedImageWithTimeout(
+    signal => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    }),
+    new AbortController().signal,
+    5,
+  );
+
+  assert.equal(result.url, null);
+  assert.match(result.warning, /timed out/i);
+});
+
+test('does not hide Supabase authorization failures during cache lookup', async () => {
+  const { readCachedImageWithTimeout } = await import(
+    '../../supabase/functions/generate-listing/image-cache.mjs'
+  );
+  const error = Object.assign(new Error('unauthorized'), { status: 403 });
+
+  await assert.rejects(
+    readCachedImageWithTimeout(() => Promise.reject(error), new AbortController().signal, 50),
+    error,
+  );
+});
+
+test('scopes reusable image cache identities to the product, image slot, and reference crop', () => {
+  const first = buildImageCacheIdentity(' sku-1188 ', 'listing-1', 'a'.repeat(64));
+  const same = buildImageCacheIdentity('SKU-1188', 'listing 1', 'a'.repeat(64));
+
+  assert.deepEqual(first, {
+    sku: 'SKU-1188',
+    slot: 'listing-1',
+    referenceFingerprint: 'a'.repeat(64),
+  });
+  assert.deepEqual(same, first);
+  assert.notDeepEqual(
+    buildImageCacheIdentity('SKU-1188', 'variant-quantity-2-units'),
+    first,
+  );
+  assert.notDeepEqual(
+    buildImageCacheIdentity('SKU-1189', 'listing-1', 'a'.repeat(64)),
+    first,
+  );
+  assert.equal(buildImageCacheIdentity('', 'listing-1'), null);
+});
 
 test('builds quantity-specific prompts that show the exact number of products', () => {
   const jobs = buildVariantImageJobs({

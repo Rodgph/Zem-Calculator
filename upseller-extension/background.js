@@ -2,7 +2,7 @@ importScripts('variant-utils.js', 'image-utils.js');
 
 const SUPABASE_ORIGIN = 'https://chthfkbrkcwgcsijwjix.supabase.co';
 const FUNCTION_PATH = '/functions/v1/generate-listing';
-const IMAGE_GENERATION_CONCURRENCY = 3;
+const IMAGE_GENERATION_CONCURRENCY = 2;
 const IMAGE_REQUEST_TIMEOUT_MS = 150_000;
 const VARIANT_UTILS = globalThis.ZemVariantUtils;
 const IMAGE_UTILS = globalThis.ZemImageUtils;
@@ -98,6 +98,10 @@ function validateProduct(product) {
     || !Array.isArray(product.images)
     || product.images.length < 1
     || product.images.length > 2
+    || (product.imageReferenceFingerprint !== undefined
+      && product.imageReferenceFingerprint !== null
+      && (typeof product.imageReferenceFingerprint !== 'string'
+        || !/^[a-f0-9]{64}$/i.test(product.imageReferenceFingerprint)))
     || (product.preferredCategoryPath !== undefined
       && (!Array.isArray(product.preferredCategoryPath)
         || product.preferredCategoryPath.length > 6
@@ -213,6 +217,7 @@ async function runGeneration(port, product, onListing) {
       description: product.description,
       price: Number(product.price),
       sku: product.sku || '',
+      imageReferenceFingerprint: product.imageReferenceFingerprint || null,
       images: imageUrls,
       skuFamily: product.skuFamily || null,
       relatedProducts: product.relatedProducts || [{
@@ -421,11 +426,19 @@ async function runGeneration(port, product, onListing) {
               const prompt = attempt === 1
                 ? taskPrompt
                 : `${taskPrompt}\n\nRetry as a neutral e-commerce studio image. Follow the requested variant exactly and preserve every unrequested product detail.`;
+              const cacheIdentity = IMAGE_UTILS.buildImageCacheIdentity(
+                productData.skuFamily?.baseSku || productData.sku,
+                task.type === 'listing'
+                  ? `listing-${task.index + 1}`
+                  : `variant-${task.job.id}`,
+                task.type === 'listing' ? productData.imageReferenceFingerprint : null,
+              );
               const imageResult = await IMAGE_UTILS.withTimeout(
                 signal => invokeGenerator(config, {
                   action: 'image',
                   prompt,
                   images: task.type === 'listing' ? imageUrls : task.job.images,
+                  cacheIdentity,
                 }, signal),
                 IMAGE_REQUEST_TIMEOUT_MS,
                 'A geração da imagem excedeu o limite de 150 segundos.',
@@ -453,7 +466,14 @@ async function runGeneration(port, product, onListing) {
           const durationMs = Date.now() - startedAt;
           if (task.type === 'listing') {
             completedImages += 1;
-            post(port, { type: 'image', index: task.index, url: result.imageUrl, durationMs });
+            post(port, {
+              type: 'image',
+              index: task.index,
+              url: result.imageUrl,
+              durationMs,
+              cacheHit: result.cacheHit === true,
+              cacheWarning: typeof result.cacheWarning === 'string' ? result.cacheWarning : '',
+            });
             post(port, {
               type: 'status',
               message: `Gerando imagens: ${completedImages} de ${listing.imagePrompts.length} concluídas; ${activeRequests} em andamento…`,
@@ -466,6 +486,8 @@ async function runGeneration(port, product, onListing) {
               optionLabel: task.job.optionLabel,
               url: result.imageUrl,
               durationMs,
+              cacheHit: result.cacheHit === true,
+              cacheWarning: typeof result.cacheWarning === 'string' ? result.cacheWarning : '',
             });
           }
         } catch (error) {
@@ -486,6 +508,7 @@ async function runGeneration(port, product, onListing) {
               jobId: task.job.id,
               attributeName: task.job.attributeName,
               optionLabel: task.job.optionLabel,
+              durationMs,
               message,
             });
           }

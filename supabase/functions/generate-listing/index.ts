@@ -2,11 +2,17 @@ import {
   normalizeVariantAttributes,
   reconcileVariationDecision,
 } from './variation-utils.mjs';
+import {
+  buildImageCacheObjectPath,
+  readCachedImageWithTimeout,
+} from './image-cache.mjs';
 
 const OPENAI_API = 'https://api.openai.com/v1';
 const IMAGE_REQUEST_TIMEOUT_MS = 140_000;
 
 const IMAGE_BUCKET = 'produtos';
+const IMAGE_CACHE_VERSION = 'v2';
+const IMAGE_CACHE_LOOKUP_TIMEOUT_MS = 3000;
 const IMAGE_SCENE_DIRECTIONS = [
   'Image 1 — Main catalog hero: show the complete product from a front three-quarter angle on a clean white background, centered and easy to recognize.',
   'Image 2 — Side profile: show the complete product from a clearly different side angle, arranged horizontally on a pale neutral background.',
@@ -54,6 +60,12 @@ type SkuFamily = {
 type VariantAttribute = {
   sku: string;
   attributes: Array<{ name: string; value: string }>;
+};
+
+type ImageCacheIdentity = {
+  sku: string;
+  slot: string;
+  referenceFingerprint?: string;
 };
 
 function normalizeVariationEvidence(value: string) {
@@ -1242,10 +1254,109 @@ async function classifyCategory(input: Record<string, unknown>) {
   return { optionIndex: decision.optionIndex, confidence: decision.confidence };
 }
 
-async function generateAndStoreImage(prompt: unknown, imageUrls: string[], signal: AbortSignal) {
+function validateImageCacheIdentity(value: unknown): ImageCacheIdentity | null {
+  if (value === undefined || value === null) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new FunctionError(400, 'Image cache identity is invalid.');
+  }
+  const identity = value as Record<string, unknown>;
+  if (
+    typeof identity.sku !== 'string'
+    || !identity.sku.trim()
+    || identity.sku.length > 200
+    || typeof identity.slot !== 'string'
+    || !/^[a-z0-9][a-z0-9-]{0,119}$/i.test(identity.slot)
+    || (identity.referenceFingerprint !== undefined
+      && (typeof identity.referenceFingerprint !== 'string'
+        || !/^[a-f0-9]{64}$/i.test(identity.referenceFingerprint)))
+  ) {
+    throw new FunctionError(400, 'Image cache identity is invalid.');
+  }
+  return {
+    sku: identity.sku.normalize('NFKC').trim().toLocaleUpperCase('pt-BR'),
+    slot: identity.slot.toLocaleLowerCase('en-US'),
+    ...(typeof identity.referenceFingerprint === 'string'
+      ? { referenceFingerprint: identity.referenceFingerprint.toLocaleLowerCase('en-US') }
+      : {}),
+  };
+}
+
+async function findCachedImageUrl(
+  imagePath: string,
+  supabaseUrl: string,
+  serviceRoleKey: string,
+  signal: AbortSignal,
+) {
+  const response = await fetch(
+    `${supabaseUrl}/storage/v1/object/info/${IMAGE_BUCKET}/${imagePath}`,
+    {
+      headers: {
+        Authorization: `Bearer ${serviceRoleKey}`,
+        apikey: serviceRoleKey,
+        'Cache-Control': 'no-cache',
+      },
+      signal,
+    },
+  );
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    if (response.status === 401 || response.status === 403) {
+      throw new FunctionError(
+        response.status,
+        'Supabase Storage rejected the image cache lookup. Verify the server storage credentials.',
+      );
+    }
+    throw new FunctionError(
+      502,
+      body?.message || `Could not check generated image cache (HTTP ${response.status}).`,
+    );
+  }
+  return `${supabaseUrl}/storage/v1/object/public/${IMAGE_BUCKET}/${imagePath}`;
+}
+
+async function generateAndStoreImage(
+  prompt: unknown,
+  imageUrls: string[],
+  cacheIdentityValue: unknown,
+  signal: AbortSignal,
+) {
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 32000) {
     throw new FunctionError(400, 'Image prompt is invalid.');
   }
+  const cacheIdentity = validateImageCacheIdentity(cacheIdentityValue);
+  const supabaseUrl = requiredEnv('SUPABASE_URL');
+  const serviceRoleKey = getStorageSecretKey();
+  const cachePath = cacheIdentity
+    ? await buildImageCacheObjectPath(cacheIdentity, imageUrls, IMAGE_CACHE_VERSION)
+    : null;
+  const legacyCachePath = cacheIdentity
+    ? await buildImageCacheObjectPath(cacheIdentity, imageUrls, 'v1')
+    : null;
+  let cacheWarning = '';
+  if (cachePath) {
+    const cacheLookup = await readCachedImageWithTimeout(async cacheSignal => {
+      const currentCacheUrl = await findCachedImageUrl(
+        cachePath,
+        supabaseUrl,
+        serviceRoleKey,
+        cacheSignal,
+      );
+      if (currentCacheUrl) return currentCacheUrl;
+      if (legacyCachePath && legacyCachePath !== cachePath) {
+        return findCachedImageUrl(
+          legacyCachePath,
+          supabaseUrl,
+          serviceRoleKey,
+          cacheSignal,
+        );
+      }
+      return null;
+    }, signal, IMAGE_CACHE_LOOKUP_TIMEOUT_MS);
+    if (cacheLookup.url) return { imageUrl: cacheLookup.url, cacheHit: true };
+    cacheWarning = cacheLookup.warning;
+  }
+
   const productOnlyInstruction = [
     'Preserve the exact product identity from the reference photos: shape, proportions, materials, surface details, and real components. Apply only explicitly requested variation changes from the prompt, such as a specified color or exact unit count; keep all unrequested product details unchanged. Do not invent or remove product features.',
     'Follow this image’s specific shot direction; do not force every image into the same angle, framing, or white-background setup.',
@@ -1269,9 +1380,7 @@ async function generateAndStoreImage(prompt: unknown, imageUrls: string[], signa
   }
 
   const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
-  const imagePath = `ai-listings/${crypto.randomUUID()}.jpg`;
-  const supabaseUrl = requiredEnv('SUPABASE_URL');
-  const serviceRoleKey = getStorageSecretKey();
+  const imagePath = cachePath || `ai-listings/${crypto.randomUUID()}.jpg`;
   const storageUrl = `${supabaseUrl}/storage/v1/object/${IMAGE_BUCKET}/${imagePath}`;
   const upload = await fetch(storageUrl, {
     method: 'POST',
@@ -1286,10 +1395,18 @@ async function generateAndStoreImage(prompt: unknown, imageUrls: string[], signa
   });
   if (!upload.ok) {
     const body = await upload.json().catch(() => null);
+    if (cachePath && (upload.status === 400 || upload.status === 409)) {
+      const cachedUrl = await findCachedImageUrl(cachePath, supabaseUrl, serviceRoleKey, signal);
+      if (cachedUrl) return { imageUrl: cachedUrl, cacheHit: true };
+    }
     throw new FunctionError(502, body?.message || `Could not save generated image (HTTP ${upload.status}).`);
   }
 
-  return `${supabaseUrl}/storage/v1/object/public/${IMAGE_BUCKET}/${imagePath}`;
+  return {
+    imageUrl: `${supabaseUrl}/storage/v1/object/public/${IMAGE_BUCKET}/${imagePath}`,
+    cacheHit: false,
+    ...(cacheWarning ? { cacheWarning } : {}),
+  };
 }
 
 async function removeTemporaryReferenceImages(value: unknown) {
@@ -1347,12 +1464,12 @@ Deno.serve(async request => {
     }
     if (input.action === 'image') {
       const images = validateImageUrls(input.images);
-      const imageUrl = await withTimeout(
-        signal => generateAndStoreImage(input.prompt, images, signal),
+      const result = await withTimeout(
+        signal => generateAndStoreImage(input.prompt, images, input.cacheIdentity, signal),
         IMAGE_REQUEST_TIMEOUT_MS,
         'Image generation and storage exceeded 140 seconds.',
       );
-      return respond(200, { imageUrl });
+      return respond(200, result);
     }
     if (input.action === 'cleanup-reference-images') {
       await removeTemporaryReferenceImages(input.paths);

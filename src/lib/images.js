@@ -59,6 +59,25 @@ export async function uploadReferenceCrop(blob) {
   return { path, url: publicImageUrl(path) };
 }
 
+export async function fingerprintReferenceImages(blobs) {
+  if (!Array.isArray(blobs) || !blobs.length || blobs.some(blob => !(blob instanceof Blob))) {
+    throw new Error('As imagens de referência para cache são inválidas.');
+  }
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('O navegador não oferece suporte à identificação segura das imagens.');
+  }
+
+  const hashes = await Promise.all(blobs.map(async blob => {
+    const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  }));
+  const fingerprint = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(hashes.join(':')),
+  );
+  return Array.from(new Uint8Array(fingerprint), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export async function removeImages(paths) {
   const failures = [];
   const uniquePaths = [...new Set(paths.filter(Boolean))];
