@@ -1,9 +1,10 @@
-importScripts('variant-utils.js');
+importScripts('variant-utils.js', 'image-utils.js');
 
 const SUPABASE_ORIGIN = 'https://chthfkbrkcwgcsijwjix.supabase.co';
 const FUNCTION_PATH = '/functions/v1/generate-listing';
 const IMAGE_GENERATION_CONCURRENCY = 3;
 const VARIANT_UTILS = globalThis.ZemVariantUtils;
+const IMAGE_UTILS = globalThis.ZemImageUtils;
 
 function post(port, message) {
   try {
@@ -353,56 +354,69 @@ async function runGeneration(port, product, onListing) {
     let nextImageIndex = 0;
     let activeRequests = 0;
     let completedImages = 0;
-    let generationError = null;
+    let imageGenerationCancelled = false;
+    const imageFailures = [];
     const imageControllers = new Set();
     const generateImages = async () => {
-      while (!generationError) {
+      while (!imageGenerationCancelled) {
         const index = nextImageIndex;
         nextImageIndex += 1;
         if (index >= listing.imagePrompts.length) return;
 
         const startedAt = Date.now();
-        activeRequests += 1;
-        post(port, { type: 'image-start', index });
-        post(port, {
-          type: 'status',
-          message: `Gerando imagens: ${completedImages} de ${listing.imagePrompts.length} concluídas; ${activeRequests} em andamento…`,
-        });
         try {
-          const controller = new AbortController();
-          imageControllers.add(controller);
-          let result;
-          try {
-            result = await invokeGenerator(config, {
-              action: 'image',
-              prompt: listing.imagePrompts[index],
-              images: imageUrls,
-            }, controller.signal);
-          } finally {
-            imageControllers.delete(controller);
-          }
-          if (typeof result.imageUrl !== 'string' || !result.imageUrl.trim()) {
-            throw new Error(`O Supabase não retornou o endereço da imagem ${index + 1}.`);
-          }
+          const result = await IMAGE_UTILS.withRetry(async attempt => {
+            activeRequests += 1;
+            post(port, { type: 'image-start', index, attempt });
+            post(port, {
+              type: 'status',
+              message: attempt === 1
+                ? `Gerando imagens: ${completedImages} de ${listing.imagePrompts.length} concluídas; ${activeRequests} em andamento…`
+                : `Reiniciando imagem ${index + 1} após falha (${attempt}/2)…`,
+            });
+            const controller = new AbortController();
+            imageControllers.add(controller);
+            try {
+              const prompt = attempt === 1
+                ? listing.imagePrompts[index]
+                : `${listing.imagePrompts[index]}\n\nRetry as a neutral e-commerce studio image of the exact product only. Show it as a static object on a clean background; do not show people, hands, use, action, injury, or conflict.`;
+              const imageResult = await invokeGenerator(config, {
+                action: 'image',
+                prompt,
+                images: imageUrls,
+              }, controller.signal);
+              if (typeof imageResult.imageUrl !== 'string' || !imageResult.imageUrl.trim()) {
+                throw new Error(`O Supabase não retornou o endereço da imagem ${index + 1}.`);
+              }
+              return imageResult;
+            } finally {
+              imageControllers.delete(controller);
+              activeRequests -= 1;
+            }
+          }, (error, nextAttempt) => {
+            if (imageGenerationCancelled) return;
+            post(port, {
+              type: 'status',
+              message: `A imagem ${index + 1} falhou; reiniciando com uma composição segura (${nextAttempt}/2)… ${error.message || ''}`,
+            });
+          });
           const durationMs = Date.now() - startedAt;
           completedImages += 1;
           post(port, { type: 'image', index, url: result.imageUrl, durationMs });
-          activeRequests -= 1;
           post(port, {
             type: 'status',
             message: `Gerando imagens: ${completedImages} de ${listing.imagePrompts.length} concluídas; ${activeRequests} em andamento…`,
           });
         } catch (error) {
+          if (imageGenerationCancelled) return;
           const durationMs = Date.now() - startedAt;
-          activeRequests -= 1;
           post(port, {
             type: 'image-error',
             index,
             durationMs,
             message: error.message || `A geração da imagem ${index + 1} falhou.`,
           });
-          if (!generationError) generationError = error;
-          return;
+          imageFailures.push({ index, message: error.message || 'Falha ao gerar imagem.' });
         }
       }
     };
@@ -413,13 +427,19 @@ async function runGeneration(port, product, onListing) {
         () => generateImages(),
       ),
     ).then(() => {
-      if (generationError) throw generationError;
+      if (imageFailures.length) {
+        const failedIndexes = imageFailures.map(failure => failure.index + 1).join(', ');
+        throw new Error(
+          `${imageFailures.length} imagem(ns) falharam após uma tentativa de reinicialização: ${failedIndexes}.`,
+        );
+      }
     });
     imageGenerationTask.catch(() => {});
 
     try {
       await categorySelection;
     } catch (error) {
+      imageGenerationCancelled = true;
       imageControllers.forEach(controller => controller.abort());
       await imageGenerationTask.catch(() => {});
       throw error;
@@ -444,7 +464,6 @@ async function runGeneration(port, product, onListing) {
       });
     }
     await imageGenerationTask;
-    if (generationError) throw generationError;
     post(port, { type: 'complete' });
   } catch (error) {
     post(port, { type: 'error', message: error.message || 'Não foi possível gerar o anúncio.' });

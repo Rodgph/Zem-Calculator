@@ -10,6 +10,7 @@ const categoryMapPath = path.join(publicPath, 'shopee-category-map.json');
 const files = [
   'manifest.json',
   'variant-utils.js',
+  'image-utils.js',
   'content.js',
   'background.js',
   'site-bridge.js',

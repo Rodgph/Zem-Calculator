@@ -2082,12 +2082,17 @@
       }
     }
 
-    function startImage(index) {
+    function startImage(index, attempt = 1) {
       if (panelClosed || !Number.isInteger(index) || index < 0 || index >= 9) return;
 
       const figure = getImageFigure(index);
       const placeholder = figure.querySelector('.image-placeholder');
-      if (placeholder) placeholder.textContent = 'Gerando…';
+      if (placeholder) {
+        placeholder.textContent = attempt > 1 ? 'Reiniciando…' : 'Gerando…';
+        placeholder.classList.remove('error');
+      }
+      figure.querySelector('.image-timing').textContent =
+        attempt > 1 ? `Imagem ${index + 1}: nova tentativa` : '';
       startedImages.set(index, Date.now());
       updateImageTimers();
       if (imageTimerId === null) imageTimerId = window.setInterval(updateImageTimers, 1000);
@@ -2288,7 +2293,7 @@
             imageInsertionErrors.length > 0,
           );
           panel.setStatus(
-            `Geração interrompida: ${generatedCount} de 9 imagens geradas; ${imagesInserted} adicionadas. ${generationError}`,
+            `Geração concluída com falhas: ${generatedCount} de 9 imagens geradas; ${imagesInserted} adicionadas. ${generationError}`,
             true,
           );
         } else if (imageInsertionErrors.length > 0) {
@@ -2429,7 +2434,7 @@
           })();
         }
         if (message.type === 'image-start') {
-          panel.startImage(message.index);
+          panel.startImage(message.index, message.attempt);
         }
         if (message.type === 'image') {
           if (Number.isInteger(message.index) && message.index >= 0 && message.index < 9) {
