@@ -2419,6 +2419,11 @@
           const failedIndexes = imageInsertionErrors.map(({ index }) => index + 1).join(', ');
           const failedOptions = [...new Set(variantImageErrors.map(({ optionLabel }) => optionLabel))]
             .join(', ');
+          const insertionReasons = [
+            imageInsertionErrors[0]?.message,
+            variantImageErrors[0]?.message,
+          ].filter(Boolean);
+          const insertionReason = [...new Set(insertionReasons)].join(' ');
           const insertionWarnings = [];
           if (imageInsertionErrors.length) {
             insertionWarnings.push(
@@ -2431,11 +2436,13 @@
             );
           }
           panel.setImageInsertionStatus(
-            `${insertionWarnings.join('; ')}.`,
+            `${insertionWarnings.join('; ')}.${insertionReason ? ` Motivo: ${insertionReason.slice(0, 240)}` : ''}`,
             true,
           );
           panel.setStatus(
-            'Anúncio preparado, mas algumas imagens precisam ser adicionadas manualmente.',
+            insertionReason
+              ? `Anúncio preparado, mas algumas imagens falharam ao adicionar: ${insertionReason.slice(0, 180)}`
+              : 'Anúncio preparado, mas algumas imagens precisam ser adicionadas manualmente.',
             true,
           );
         } else if (priceFillError) {
