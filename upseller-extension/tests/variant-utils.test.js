@@ -6,9 +6,19 @@ const {
   buildVariantMap,
   findUniqueVariantByAttributes,
   findUniqueVariant,
+  getUpSellerAttributeAliases,
   mergeVariantPrices,
   parseQuantity,
 } = require('../variant-utils.js');
+
+test('maps kit quantity to UpSeller size when quantity is not a native attribute', () => {
+  assert.deepEqual(getUpSellerAttributeAliases('Quantidade'), [
+    'quantidade',
+    'quantity',
+    'tamanho',
+    'size',
+  ]);
+});
 
 test('groups AI attributes independently and deduplicates their options', () => {
   const groups = buildVariantAttributeGroups([

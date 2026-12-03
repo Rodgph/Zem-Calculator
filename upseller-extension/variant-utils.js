@@ -36,6 +36,15 @@
       : null;
   }
 
+  function getUpSellerAttributeAliases(attributeName) {
+    const name = normalizeLabel(attributeName);
+    if (['cor', 'color', 'colour'].includes(name)) return ['cor', 'color', 'colour'];
+    if (['quantidade', 'quantity'].includes(name)) {
+      return ['quantidade', 'quantity', 'tamanho', 'size'];
+    }
+    return [name];
+  }
+
   function getCombinationKey(color, quantity, variationType) {
     if (!['color', 'quantity', 'color_quantity'].includes(variationType)) return null;
     const hasColor = ['color', 'color_quantity'].includes(variationType);
@@ -214,6 +223,7 @@
     canonicalColor,
     findUniqueVariantByAttributes,
     findUniqueVariant,
+    getUpSellerAttributeAliases,
     getVariantAttributeCombinationKey,
     getCombinationKey,
     mergeVariantPrices,

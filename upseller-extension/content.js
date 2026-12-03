@@ -867,14 +867,8 @@
     ['purple', 'Roxo'],
   ]);
 
-  function getVariantAttributeAliases(attributeName) {
-    return attributeName === 'Cor'
-      ? ['cor', 'color', 'colour']
-      : ['quantidade', 'quantity'];
-  }
-
   function findVariantAttributeCard(attributeName) {
-    const aliases = getVariantAttributeAliases(attributeName);
+    const aliases = VARIANT_UTILS.getUpSellerAttributeAliases(attributeName);
     return Array.from(document.querySelectorAll('#sales .my_card.variants_attr_card')).find(card => {
       const title = card.querySelector('.ant-card-head-title, .variants_attr_title, .variant_attr_title');
       const titleText = normalizeColorLabel(title?.textContent);
@@ -913,7 +907,7 @@
   }
 
   async function ensureVariantAttributeCard(attributeName) {
-    const aliases = getVariantAttributeAliases(attributeName);
+    const aliases = VARIANT_UTILS.getUpSellerAttributeAliases(attributeName);
     const findCard = () => findVariantAttributeCard(attributeName);
     let card = findCard();
     if (card) return card;
