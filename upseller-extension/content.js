@@ -7,7 +7,6 @@
   const PURCHASE_LIMIT_FIELD_SELECTOR = '#sales > div.ant-card-body > div > div > form > div.ant-row.ant-form-item.ant-form-item-with-help > div.ant-col.ant-col-20.ant-form-item-control-wrapper > div > span > div > div.ant-input-number-input-wrap > input';
   const PROMOTION_QUANTITY_FIELD_SELECTOR = '#sales > div.ant-card-body > div > div > form > div:nth-child(2) > div.ant-col.ant-col-20.ant-form-item-control-wrapper > div > span > div > div.ant-input-number-input-wrap > input';
   const LISTING_TYPE_CONTAINER_SELECTOR = '#sales > div.ant-card-body > div > form.my_form_model.mb_20.ant-form.ant-form-horizontal > div > div.ant-col.ant-col-15.ant-form-item-control-wrapper > div > span > div > div';
-  const COLOR_VARIATION_TRIGGER_SELECTOR = '#sales > div.ant-card-body > div > div > form > div > div.ant-col.ant-col-20.ant-form-item-control-wrapper > div > span > div > div > div:nth-child(2) > button';
   const SIMPLE_LISTING_RADIO_SELECTOR = `${LISTING_TYPE_CONTAINER_SELECTOR} > label:nth-child(1) > span.ant-radio > input`;
   const VARIANT_LISTING_RADIO_SELECTOR = `${LISTING_TYPE_CONTAINER_SELECTOR} > label:nth-child(2) > span.ant-radio > input`;
   const CHECKED_LISTING_RADIO_SELECTOR = `${LISTING_TYPE_CONTAINER_SELECTOR} > label.ant-radio-wrapper-checked > span.ant-radio.ant-radio-checked > input`;
@@ -907,41 +906,35 @@
   }
 
   async function ensureVariantAttributeCard(attributeName) {
-    const aliases = VARIANT_UTILS.getUpSellerAttributeAliases(attributeName);
     const findCard = () => findVariantAttributeCard(attributeName);
-    let card = findCard();
+    const card = findCard();
     if (card) return card;
 
-    const addVariantButton = document.querySelector(COLOR_VARIATION_TRIGGER_SELECTOR);
-    if (!addVariantButton || !isVisible(addVariantButton) || addVariantButton.disabled) {
-      throw new Error(`Não encontrei o botão para adicionar o atributo ${attributeName} no UpSeller.`);
+    const sales = document.querySelector('#sales');
+    if (!sales) throw new Error('Não encontrei a seção de vendas do formulário do UpSeller.');
+    const platformAttributeName = attributeName === 'Quantidade' ? 'Tamanho' : attributeName;
+    const platformAttributeButton = findVariantFormButton(platformAttributeName, sales);
+    if (platformAttributeButton) {
+      platformAttributeButton.click();
+      return waitForElement(
+        findCard,
+        `O UpSeller não adicionou o atributo ${platformAttributeName}.`,
+        FIELD_WAIT_TIMEOUT_MS,
+      );
     }
-    addVariantButton.click();
 
-    const attributeChoice = await waitForElement(
-      () => {
-        const existingCard = findCard();
-        if (existingCard) return { card: existingCard };
-        const choices = Array.from(document.querySelectorAll(
-          '.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option, .ant-dropdown-menu-item, [role="option"], [role="menuitem"]',
-        ));
-        const choice = choices.find(option =>
-          isVisible(option) && aliases.includes(normalizeColorLabel(option.textContent)),
-        );
-        return choice ? { choice } : null;
-      },
-      `O UpSeller não apresentou o atributo de variação “${attributeName}”.`,
+    const addAttributeButton = await waitForElement(
+      () => findVariantFormButton('Adicionar Variante', sales),
+      `Não encontrei o botão para adicionar o atributo ${attributeName} no UpSeller.`,
       FIELD_WAIT_TIMEOUT_MS,
     );
-    if (attributeChoice.card) return attributeChoice.card;
-
-    attributeChoice.choice.click();
-    card = await waitForElement(
+    addAttributeButton.click();
+    await saveVariantFormValue(attributeName, `o atributo ${attributeName}`);
+    return waitForElement(
       findCard,
-      `O atributo “${attributeName}” não foi adicionado no UpSeller.`,
+      `O UpSeller não adicionou o atributo ${attributeName}.`,
       FIELD_WAIT_TIMEOUT_MS,
     );
-    return card;
   }
 
   async function addCustomVariantOption(card, optionName, attributeName) {
@@ -1309,7 +1302,11 @@
   }
 
   function normalizeVariantFormText(value) {
-    return String(value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase('pt-BR');
+    return String(value || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[+＋]\s*/, '')
+      .toLocaleLowerCase('pt-BR');
   }
 
   function findVariantFormButton(label, scope = document) {
