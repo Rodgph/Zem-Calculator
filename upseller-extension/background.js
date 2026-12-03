@@ -3,7 +3,7 @@ importScripts('variant-utils.js', 'image-utils.js');
 const SUPABASE_ORIGIN = 'https://chthfkbrkcwgcsijwjix.supabase.co';
 const FUNCTION_PATH = '/functions/v1/generate-listing';
 const IMAGE_GENERATION_CONCURRENCY = 3;
-const IMAGE_REQUEST_TIMEOUT_MS = 125_000;
+const IMAGE_REQUEST_TIMEOUT_MS = 150_000;
 const VARIANT_UTILS = globalThis.ZemVariantUtils;
 const IMAGE_UTILS = globalThis.ZemImageUtils;
 
@@ -428,7 +428,7 @@ async function runGeneration(port, product, onListing) {
                   images: task.type === 'listing' ? imageUrls : task.job.images,
                 }, signal),
                 IMAGE_REQUEST_TIMEOUT_MS,
-                'A geração da imagem excedeu o limite de 125 segundos.',
+                'A geração da imagem excedeu o limite de 150 segundos.',
                 controller.signal,
               );
               if (typeof imageResult.imageUrl !== 'string' || !imageResult.imageUrl.trim()) {
@@ -501,8 +501,9 @@ async function runGeneration(port, product, onListing) {
     ).then(() => {
       if (imageFailures.length) {
         const failedIndexes = imageFailures.map(failure => failure.index + 1).join(', ');
+        const failureReason = imageFailures[0]?.message;
         throw new Error(
-          `${imageFailures.length} imagem(ns) falharam após uma tentativa de reinicialização: ${failedIndexes}.`,
+          `${imageFailures.length} imagem(ns) falharam após uma tentativa de reinicialização: ${failedIndexes}.${failureReason ? ` Motivo: ${failureReason}` : ''}`,
         );
       }
     });

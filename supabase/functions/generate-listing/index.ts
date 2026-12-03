@@ -4,7 +4,7 @@ import {
 } from './variation-utils.mjs';
 
 const OPENAI_API = 'https://api.openai.com/v1';
-const IMAGE_REQUEST_TIMEOUT_MS = 110_000;
+const IMAGE_REQUEST_TIMEOUT_MS = 140_000;
 
 const IMAGE_BUCKET = 'produtos';
 const IMAGE_SCENE_DIRECTIONS = [
@@ -1254,12 +1254,11 @@ async function generateAndStoreImage(prompt: unknown, imageUrls: string[], signa
     'Do not copy text, logos, or marks from packaging. Do not add captions, infographic text, watermarks, or brand marks.',
   ].join(' ');
   const result = await openAiRequest('/images/edits', {
-    model: 'gpt-image-2.5-flare',
+    model: 'gpt-image-2',
     prompt: `${prompt.trim()}\n\n${productOnlyInstruction}`,
     images: imageUrls.map(image_url => ({ image_url })),
     n: 1,
     size: '1024x1024',
-    complexity: 'medium',
     quality: 'medium',
     output_format: 'jpeg',
     output_compression: 80,
@@ -1351,7 +1350,7 @@ Deno.serve(async request => {
       const imageUrl = await withTimeout(
         signal => generateAndStoreImage(input.prompt, images, signal),
         IMAGE_REQUEST_TIMEOUT_MS,
-        'Image generation and storage exceeded 110 seconds.',
+        'Image generation and storage exceeded 140 seconds.',
       );
       return respond(200, { imageUrl });
     }

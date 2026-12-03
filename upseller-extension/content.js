@@ -2051,7 +2051,7 @@
             <button class="copy-title" type="button">Copiar título</button>
             <button class="copy-description" type="button">Copiar descrição</button>
           </div>
-          <p class="hint">Revise o conteúdo antes de usá-lo. Até três imagens são geradas em paralelo; cada link é enviado ao UpSeller assim que a respectiva imagem fica pronta. Cada imagem tem limite de 110 segundos por tentativa e uma nova tentativa automática. A geração consome créditos da sua conta OpenAI.</p>
+          <p class="hint">Revise o conteúdo antes de usá-lo. Até três imagens são geradas em paralelo; cada link é enviado ao UpSeller assim que a respectiva imagem fica pronta. Cada imagem tem limite de 140 segundos por tentativa e uma nova tentativa automática. A geração consome créditos da sua conta OpenAI.</p>
           <div class="images" aria-label="Imagens geradas"></div>
         </div>
       </section>
@@ -2197,19 +2197,21 @@
       stopImageTimerIfIdle();
     }
 
-    function failImage(index, durationMs) {
+    function failImage(index, durationMs, errorMessage = '') {
       if (panelClosed || !Number.isInteger(index) || index < 0 || index >= 9) return;
       const figure = getImageFigure(index);
       const placeholder = figure.querySelector('.image-placeholder');
       if (placeholder) {
         placeholder.textContent = 'Falha';
         placeholder.classList.add('error');
+        if (errorMessage) placeholder.title = errorMessage;
       }
       const elapsedSeconds = Number.isFinite(durationMs)
         ? durationMs / 1000
         : (Date.now() - (startedImages.get(index) || Date.now())) / 1000;
-      figure.querySelector('.image-timing').textContent =
-        `Imagem ${index + 1}: falhou após ${formatDuration(elapsedSeconds)}`;
+      const timing = figure.querySelector('.image-timing');
+      timing.textContent = `Imagem ${index + 1}: falhou após ${formatDuration(elapsedSeconds)}`;
+      if (errorMessage) timing.title = errorMessage;
       startedImages.delete(index);
       updateImageTimers();
       stopImageTimerIfIdle();
@@ -2589,7 +2591,11 @@
           panel.finishImage(message.index, message.url, message.durationMs);
         }
         if (message.type === 'image-error') {
-          panel.failImage(message.index, message.durationMs);
+          panel.failImage(message.index, message.durationMs, message.message);
+          panel.setImageInsertionStatus(
+            `Imagem ${message.index + 1} falhou: ${(message.message || 'erro sem detalhes').slice(0, 180)}`,
+            true,
+          );
         }
         if (message.type === 'variant-image-start') {
           setPanelStatus(`Gerando imagem da variante ${message.optionLabel}…`);
