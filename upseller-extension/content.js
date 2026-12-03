@@ -289,12 +289,29 @@
     const existingDialog = findImageLinkDialog();
     if (existingDialog) await closeImageLinkDialog(existingDialog);
 
-    trigger.click();
-    const menuItem = await waitForElement(
+    const hoverTarget = trigger.closest('.ant-dropdown-trigger, [aria-haspopup="menu"]') || trigger;
+    hoverTarget.dispatchEvent(new MouseEvent('mouseover', {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+    }));
+    hoverTarget.dispatchEvent(new MouseEvent('mouseenter', {
+      bubbles: false,
+      cancelable: false,
+      view: window,
+    }));
+    let menuItem = await waitForOptionalElement(
       () => findImageLinkMenuItem(trigger),
-      'O menu da imagem da variante não abriu no UpSeller.',
-      IMAGE_LINK_WAIT_TIMEOUT_MS,
+      800,
     );
+    if (!menuItem) {
+      trigger.click();
+      menuItem = await waitForElement(
+        () => findImageLinkMenuItem(trigger),
+        'O menu da imagem da variante não abriu no UpSeller.',
+        IMAGE_LINK_WAIT_TIMEOUT_MS,
+      );
+    }
     menuItem.click();
     return waitForElement(
       findImageLinkDialog,
