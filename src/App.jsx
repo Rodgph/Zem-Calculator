@@ -8,6 +8,11 @@ import { downloadImageUrl, publicImageUrl, removeImages, uploadImage } from './l
 import { DEFAULT_MARGIN } from './lib/pricing.js';
 import { readContainerFile } from './lib/spreadsheet.js';
 import {
+  clearImportRecovery,
+  loadImportRecovery,
+  saveImportRecovery,
+} from './lib/importRecovery.js';
+import {
   createCategoryPredictionRecord,
   getCachedCategoryPrediction,
   getCategoryPredictionKey,
@@ -89,7 +94,9 @@ export default function App() {
   const [importEntries, setImportEntries] = useState([]);
   const [importOpen, setImportOpen] = useState(false);
   const [importMinimized, setImportMinimized] = useState(false);
+  const [importRecoveryChecking, setImportRecoveryChecking] = useState(true);
   const [importBusy, setImportBusy] = useState(false);
+  const [importCancelling, setImportCancelling] = useState(false);
   const [importError, setImportError] = useState('');
   const [importProgress, setImportProgress] = useState(null);
   const [draggingFile, setDraggingFile] = useState(false);
@@ -97,6 +104,11 @@ export default function App() {
   const [extensionStatus, setExtensionStatus] = useState({ state: 'checking', installed: '', latest: '' });
   const fileInput = useRef(null);
   const dragDepth = useRef(0);
+  const importRecoveryRef = useRef(null);
+  const importRecoveryWritesRef = useRef(Promise.resolve());
+  const importRecoveryLoadRef = useRef(null);
+  const importRunRef = useRef(false);
+  const importCancelRequestedRef = useRef(false);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -217,19 +229,74 @@ export default function App() {
     setImportOpen(true);
   }
 
+  function persistImportRecovery(recovery, entriesToSave = null) {
+    importRecoveryRef.current = recovery;
+    const write = importRecoveryWritesRef.current
+      .catch(() => {})
+      .then(() => saveImportRecovery(recovery, entriesToSave));
+    importRecoveryWritesRef.current = write;
+    return write;
+  }
+
+  function ensureImportActive() {
+    if (importCancelRequestedRef.current) {
+      const error = new Error('Importação cancelada pelo usuário.');
+      error.name = 'ImportCancelledError';
+      throw error;
+    }
+  }
+
   function updateImportProgress(containerIndex, totalContainers, entry, fraction, status) {
     const boundedFraction = Math.max(0, Math.min(1, fraction));
     const overallPercent = Math.min(
       100,
       Math.round(((containerIndex + boundedFraction) / totalContainers) * 100),
     );
-    setImportProgress({
+    const progress = {
       containerIndex: containerIndex + 1,
       totalContainers,
       fileName: entry.file.name,
       status,
       percent: overallPercent,
-    });
+    };
+    setImportProgress(progress);
+    if (importRecoveryRef.current) {
+      importRecoveryRef.current = { ...importRecoveryRef.current, progress };
+    }
+    return progress;
+  }
+
+  async function cleanupInterruptedImport(recovery, removeContainer = false) {
+    if (!recovery?.currentContainerId) return;
+    const { error: productsError } = await supabase
+      .from('products')
+      .delete()
+      .eq('container_id', recovery.currentContainerId);
+    if (productsError) {
+      throw new Error(`Não foi possível limpar os produtos parciais: ${productsError.message}`);
+    }
+
+    if (removeContainer) {
+      const { error: containerError } = await supabase
+        .from('containers')
+        .delete()
+        .eq('id', recovery.currentContainerId);
+      if (containerError) {
+        throw new Error(`Não foi possível limpar o contêiner parcial: ${containerError.message}`);
+      }
+    }
+
+    const preparedPaths = new Set((recovery.preparedProducts || [])
+      .flatMap(product => [product?.img_path, product?.img_path_secondary])
+      .filter(Boolean));
+    const pathsToRemove = removeContainer
+      ? recovery.uploadedImagePaths || []
+      : (recovery.uploadedImagePaths || []).filter(path => !preparedPaths.has(path));
+    const failures = await removeImages(pathsToRemove);
+    if (failures.length) {
+      throw new Error(`Não foi possível limpar imagens parciais: ${failures.join('; ')}`);
+    }
+    return removeContainer ? [] : [...preparedPaths];
   }
 
   async function importSingleContainer(entry, containerIndex, totalContainers) {
@@ -240,29 +307,89 @@ export default function App() {
       fraction,
       status,
     );
-    let containerId = null;
-    const uploadedImagePaths = [];
+    const previousRecovery = importRecoveryRef.current;
+    let containerId = previousRecovery?.currentContainerId || window.crypto.randomUUID();
+    const uploadedImagePaths = [...(previousRecovery?.uploadedImagePaths || [])];
+    const preparedProducts = [...(previousRecovery?.preparedProducts || [])];
 
     try {
-      report(0.02, 'Lendo planilha...');
+      const recovering = Boolean(previousRecovery?.currentContainerId);
+      const progress = recovering && previousRecovery.progress
+        ? {
+          ...previousRecovery.progress,
+          status: 'Retomando: lendo a planilha e conferindo os produtos já preparados...',
+        }
+        : report(0.02, 'Lendo planilha...');
+      setImportProgress(progress);
+      await persistImportRecovery({
+        ...importRecoveryRef.current,
+        progress,
+        currentContainerId: containerId,
+        uploadedImagePaths,
+        preparedProducts,
+      });
+      ensureImportActive();
       const imported = await readContainerFile(entry.file);
-      report(0.08, 'Criando contêiner...');
-      const { data: container, error: createError } = await supabase
+      ensureImportActive();
+      const createProgress = report(0.08, 'Verificando contêiner...');
+      await persistImportRecovery({ ...importRecoveryRef.current, progress: createProgress });
+      ensureImportActive();
+      const { data: existingContainer, error: lookupError } = await supabase
         .from('containers')
-        .insert({ nome: entry.name.trim() })
         .select()
-        .single();
-      if (createError) throw new Error(`Não foi possível criar o contêiner: ${createError.message}`);
-      containerId = container.id;
+        .eq('id', containerId)
+        .maybeSingle();
+      ensureImportActive();
+      if (lookupError) throw new Error(`Não foi possível verificar o contêiner: ${lookupError.message}`);
+      let container = existingContainer;
+      if (!container) {
+        const { data, error: createError } = await supabase
+          .from('containers')
+          .insert({ id: containerId, nome: entry.name.trim() })
+          .select()
+          .single();
+        ensureImportActive();
+        if (createError) throw new Error(`Não foi possível criar o contêiner: ${createError.message}`);
+        container = data;
+      }
 
+      const completedBeforeResume = preparedProducts.filter(Boolean).length;
+      const prepProgress = report(
+        0.1 + (0.35 * completedBeforeResume / imported.length),
+        `Preparando produtos e imagens (${completedBeforeResume}/${imported.length})...`,
+      );
+      await persistImportRecovery({
+        ...importRecoveryRef.current,
+        progress: prepProgress,
+        preparedProducts,
+      });
+      ensureImportActive();
       let completed = 0;
-      const rows = await mapWithConcurrency(imported, 3, async product => {
+      const rows = await mapWithConcurrency(imported, 3, async (product, productIndex) => {
+        ensureImportActive();
+        if (preparedProducts[productIndex]) {
+          completed += 1;
+          report(
+            0.1 + (0.35 * completed / imported.length),
+            `Preparando produtos e imagens (${completed}/${imported.length})...`,
+          );
+          return preparedProducts[productIndex];
+        }
+
         async function uploadProductImage(loader, url, label) {
           if (!loader && !url) return null;
           try {
             const imageFile = loader ? await loader() : await downloadImageUrl(url);
-            const imagePath = await uploadImage(imageFile);
+            ensureImportActive();
+            const imagePath = `${window.crypto.randomUUID()}.jpg`;
             uploadedImagePaths.push(imagePath);
+            await persistImportRecovery({
+              ...importRecoveryRef.current,
+              uploadedImagePaths: [...uploadedImagePaths],
+            });
+            ensureImportActive();
+            await uploadImage(imageFile, imagePath);
+            ensureImportActive();
             return imagePath;
           } catch (error) {
             throw new Error(`Imagem ${label} do SKU ${product.sku}: ${error.message || String(error)}`);
@@ -275,12 +402,7 @@ export default function App() {
           product.imageUrlSecondary,
           'secundária',
         );
-        completed += 1;
-        report(
-          0.1 + (0.35 * completed / imported.length),
-          `Preparando produtos e imagens (${completed}/${imported.length})...`,
-        );
-        return {
+        const preparedRow = {
           container_id: container.id,
           nome: product.nome,
           descricao: product.descricao,
@@ -291,6 +413,21 @@ export default function App() {
           img_path_secondary: secondaryImagePath,
           margens: { tiktok: DEFAULT_MARGIN, shopee: DEFAULT_MARGIN, ml: DEFAULT_MARGIN },
         };
+        preparedProducts[productIndex] = preparedRow;
+        completed += 1;
+        const progress = report(
+          0.1 + (0.35 * completed / imported.length),
+          `Preparando produtos e imagens (${completed}/${imported.length})...`,
+        );
+        if (completed % 10 === 0 || completed === imported.length) {
+          await persistImportRecovery({
+            ...importRecoveryRef.current,
+            progress,
+            preparedProducts: [...preparedProducts],
+          });
+          ensureImportActive();
+        }
+        return preparedRow;
       });
 
       const categoryPredictions = new Map();
@@ -298,6 +435,7 @@ export default function App() {
       let categoryPredictionSetupError = '';
       try {
         const categoryMap = await loadLocalCategoryMap();
+        ensureImportActive();
         const uniqueInputs = new Map();
         rows.forEach(product => {
           const imagePaths = [product.img_path, product.img_path_secondary].filter(Boolean);
@@ -315,13 +453,18 @@ export default function App() {
 
         const inputs = [...uniqueInputs.values()];
         let calculated = 0;
-        report(
+        const categoryProgress = report(
           inputs.length ? 0.46 : 0.82,
           inputs.length
             ? `Buscando produtos semelhantes (0/${inputs.length})...`
             : 'Sem categorias para calcular; continuando...',
         );
+        await persistImportRecovery({
+          ...importRecoveryRef.current,
+          progress: categoryProgress,
+        });
         await mapWithConcurrency(inputs, 2, async input => {
+          ensureImportActive();
           let prediction;
           try {
             prediction = getCachedCategoryPrediction(input.key);
@@ -332,6 +475,7 @@ export default function App() {
                 categoryMap,
                 input.imageUrls,
               );
+              ensureImportActive();
               saveCategoryPrediction(input.key, prediction);
               prediction = {
                 ...prediction,
@@ -342,6 +486,7 @@ export default function App() {
               };
             }
           } catch (error) {
+            if (error?.name === 'ImportCancelledError') throw error;
             categoryPredictionFailures += 1;
             prediction = {
               categoryPath: [],
@@ -351,10 +496,14 @@ export default function App() {
           }
           categoryPredictions.set(input.key, prediction);
           calculated += 1;
-          report(
+          const progress = report(
             0.46 + (0.36 * calculated / inputs.length),
             `Buscando produtos semelhantes (${calculated}/${inputs.length})...`,
           );
+          if (calculated % 5 === 0 || calculated === inputs.length) {
+            await persistImportRecovery({ ...importRecoveryRef.current, progress });
+            ensureImportActive();
+          }
         });
 
         rows.forEach((product, index) => {
@@ -374,27 +523,37 @@ export default function App() {
           }
         });
       } catch (error) {
+        if (error?.name === 'ImportCancelledError') throw error;
         categoryPredictionSetupError = error.message || 'Não foi possível iniciar a classificação de categorias.';
       }
 
-      report(0.86, 'Salvando produtos...');
+      const savingProgress = report(0.86, 'Salvando produtos...');
+      await persistImportRecovery({
+        ...importRecoveryRef.current,
+        progress: savingProgress,
+      });
+      ensureImportActive();
       let categoryPredictionColumnUnavailable = false;
       const batchCount = Math.ceil(rows.length / 500);
       for (let index = 0; index < rows.length; index += 500) {
         const batch = rows.slice(index, index + 500);
         const { error } = await supabase.from('products').insert(batch);
+        ensureImportActive();
         if (error && isMissingCategoryPredictionColumn(error) && batch.some(row => row.category_prediction)) {
           categoryPredictionColumnUnavailable = true;
           const withoutPredictions = batch.map(({ category_prediction, ...product }) => product);
           const retry = await supabase.from('products').insert(withoutPredictions);
+          ensureImportActive();
           if (retry.error) throw new Error(`Erro ao importar produtos: ${retry.error.message}`);
         } else if (error) {
           throw new Error(`Erro ao importar produtos: ${error.message}`);
         }
-        report(
+        const progress = report(
           0.86 + (0.14 * Math.ceil((index + batch.length) / 500) / batchCount),
           `Salvando produtos (${Math.min(index + batch.length, rows.length)}/${rows.length})...`,
         );
+        await persistImportRecovery({ ...importRecoveryRef.current, progress });
+        ensureImportActive();
       }
 
       const imageCount = rows.reduce(
@@ -413,6 +572,7 @@ export default function App() {
           : '',
       ].filter(Boolean);
       report(1, `Contêiner concluído: ${rows.length} produtos preparados.`);
+      ensureImportActive();
       return {
         container,
         productCount: rows.length,
@@ -420,41 +580,112 @@ export default function App() {
         warnings,
       };
     } catch (error) {
-      let message = error.message || String(error);
-      if (containerId) {
-        const cleanup = await supabase.from('containers').delete().eq('id', containerId);
-        if (cleanup.error) {
-          message += ` Não foi possível remover o contêiner incompleto: ${cleanup.error.message}`;
-        } else {
-          const failures = await removeImages(uploadedImagePaths);
-          if (failures.length) message += ` Falha ao remover imagens enviadas: ${failures.join('; ')}`;
-        }
-      } else if (uploadedImagePaths.length) {
-        const failures = await removeImages(uploadedImagePaths);
-        if (failures.length) message += ` Falha ao remover imagens enviadas: ${failures.join('; ')}`;
-      }
-      throw new Error(message);
+      throw new Error(error.message || String(error));
     }
   }
 
-  async function importContainer(entries) {
-    if (!entries.length || entries.some(entry => !entry.name.trim())) {
+  async function importContainer(entries, recoveryState = null) {
+    if (importRunRef.current) return;
+    if (!entries.length && !recoveryState) {
+      setImportError('Selecione pelo menos uma planilha.');
+      return;
+    }
+    if (entries.some(entry => !entry.name.trim())) {
       setImportError('Informe um nome para cada contêiner.');
       return;
     }
+
+    importRunRef.current = true;
+    importCancelRequestedRef.current = false;
+    setImportCancelling(false);
     setImportBusy(true);
     setImportError('');
-    const results = [];
+    setImportOpen(true);
+    setImportMinimized(false);
+
+    const previousRecovery = importRecoveryRef.current;
+    const sameQueue = previousRecovery
+      && entries.length > 0
+      && previousRecovery.entries.length === entries.length
+      && previousRecovery.entries.every((entry, index) => entry.id === entries[index].id);
+    let recovery = recoveryState || {
+      entries: entries.map(({ id, name, file }) => ({ id, name, file })),
+      currentIndex: 0,
+      totalContainers: entries.length,
+      completedResults: sameQueue ? previousRecovery.completedResults || [] : [],
+      currentContainerId: sameQueue ? previousRecovery.currentContainerId || null : null,
+      uploadedImagePaths: sameQueue ? previousRecovery.uploadedImagePaths || [] : [],
+      preparedProducts: sameQueue ? previousRecovery.preparedProducts || [] : [],
+      progress: null,
+    };
+    const startingIndex = recovery.currentIndex || 0;
+    const totalContainers = recovery.totalContainers || entries.length;
+    const results = (recovery.completedResults || []).map(result => ({
+      ...result,
+      container: { id: result.containerId, nome: result.name },
+    }));
 
     try {
-      for (let index = 0; index < entries.length; index += 1) {
-        const entry = entries[index];
+      if (!recoveryState) {
+        await persistImportRecovery(recovery, entries);
+      } else {
+        importRecoveryRef.current = recovery;
+      }
+      ensureImportActive();
+      if (recovery.currentContainerId) {
+        setImportProgress({
+          containerIndex: startingIndex + 1,
+          totalContainers,
+          fileName: entries[startingIndex]?.file.name || '',
+          percent: recovery.progress?.percent || 0,
+          status: 'Retomando o contêiner e preservando os produtos já preparados...',
+        });
+        const preservedPaths = await cleanupInterruptedImport(recovery);
+        recovery = {
+          ...recovery,
+          uploadedImagePaths: preservedPaths,
+        };
+        await persistImportRecovery(recovery);
+        ensureImportActive();
+      }
+
+      const entriesToProcess = entries.slice(startingIndex);
+      for (let index = 0; index < entriesToProcess.length; index += 1) {
+        ensureImportActive();
+        const entry = entriesToProcess[index];
+        const containerIndex = startingIndex + index;
         try {
-          const result = await importSingleContainer(entry, index, entries.length);
+          const result = await importSingleContainer(entry, containerIndex, totalContainers);
+          ensureImportActive();
           results.push(result);
-          setImportEntries(entries.slice(index + 1));
+          recovery = {
+            ...importRecoveryRef.current,
+            currentIndex: containerIndex + 1,
+            currentContainerId: null,
+            uploadedImagePaths: [],
+            preparedProducts: [],
+            completedResults: results.map(item => ({
+              containerId: item.container.id,
+              name: item.container.nome,
+              productCount: item.productCount,
+              imageCount: item.imageCount,
+              warnings: item.warnings,
+            })),
+          };
+          await persistImportRecovery(recovery);
+          ensureImportActive();
+          setImportEntries(entriesToProcess.slice(index + 1));
         } catch (error) {
-          setImportEntries(entries.slice(index));
+          if (importCancelRequestedRef.current) throw error;
+          const remainingEntries = entriesToProcess.slice(index);
+          setImportEntries(remainingEntries);
+          recovery = {
+            ...importRecoveryRef.current,
+            entries: remainingEntries,
+            currentIndex: 0,
+            totalContainers: remainingEntries.length,
+          };
+          await persistImportRecovery(recovery, remainingEntries);
           const importedBeforeFailure = results.length;
           throw new Error(
             `${entry.name}: ${error.message || String(error)}${
@@ -466,7 +697,24 @@ export default function App() {
         }
       }
 
+      recovery = {
+        ...importRecoveryRef.current,
+        currentIndex: totalContainers,
+        currentContainerId: null,
+        uploadedImagePaths: [],
+        preparedProducts: [],
+        completedResults: results.map(item => ({
+          containerId: item.container.id,
+          name: item.container.nome,
+          productCount: item.productCount,
+          imageCount: item.imageCount,
+          warnings: item.warnings,
+        })),
+      };
+      await persistImportRecovery(recovery);
+      ensureImportActive();
       await refreshContainers();
+      ensureImportActive();
       const lastContainer = results[results.length - 1]?.container;
       if (lastContainer) {
         navigate(`/produtos?container=${encodeURIComponent(lastContainer.id)}`);
@@ -474,6 +722,9 @@ export default function App() {
       const totalProducts = results.reduce((total, result) => total + result.productCount, 0);
       const totalImages = results.reduce((total, result) => total + result.imageCount, 0);
       const warnings = [...new Set(results.flatMap(result => result.warnings))];
+      await clearImportRecovery();
+      ensureImportActive();
+      importRecoveryRef.current = null;
       setImportOpen(false);
       setImportMinimized(false);
       setImportEntries([]);
@@ -484,10 +735,112 @@ export default function App() {
         }`,
       );
     } catch (error) {
-      setImportError(error.message || String(error));
-      setImportMinimized(false);
+      if (importCancelRequestedRef.current) {
+        try {
+          await importRecoveryWritesRef.current.catch(() => {});
+          if (importRecoveryRef.current?.currentContainerId) {
+            await cleanupInterruptedImport(importRecoveryRef.current, true);
+          }
+          if (importRecoveryRef.current) await clearImportRecovery();
+          importRecoveryRef.current = null;
+          setImportOpen(false);
+          setImportMinimized(false);
+          setImportEntries([]);
+          setImportProgress(null);
+          setImportError('');
+          notify('Importação cancelada e dados parciais removidos.');
+        } catch (cleanupError) {
+          setImportError(
+            `O cancelamento foi solicitado, mas não consegui limpar todos os dados parciais: ${
+              cleanupError.message || String(cleanupError)
+            }`,
+          );
+          setImportMinimized(false);
+        }
+      } else {
+        setImportError(error.message || String(error));
+        setImportMinimized(false);
+      }
     } finally {
+      importCancelRequestedRef.current = false;
+      setImportCancelling(false);
       setImportBusy(false);
+      importRunRef.current = false;
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    if (!importRecoveryLoadRef.current) {
+      importRecoveryLoadRef.current = loadImportRecovery();
+    }
+    importRecoveryLoadRef.current
+      .then(async recovery => {
+        if (!active) return;
+        setImportRecoveryChecking(false);
+        if (!recovery) return;
+        importRecoveryRef.current = recovery;
+        const remainingEntries = recovery.entries.slice(recovery.currentIndex || 0);
+        setImportEntries(remainingEntries);
+        setImportProgress(recovery.progress || null);
+        setImportOpen(true);
+        if (recovery.currentIndex >= recovery.totalContainers) {
+          await clearImportRecovery();
+          if (!active) return;
+          importRecoveryRef.current = null;
+          await refreshContainers();
+          const lastResult = recovery.completedResults?.[recovery.completedResults.length - 1];
+          if (lastResult?.containerId) {
+            navigate(`/produtos?container=${encodeURIComponent(lastResult.containerId)}`);
+          }
+          setImportOpen(false);
+          setImportEntries([]);
+          setImportProgress(null);
+          notify('Importação concluída antes da última atualização da tela.');
+          return;
+        }
+        return importContainer(recovery.entries, recovery);
+      })
+      .catch(error => {
+        if (!active) return;
+        setImportRecoveryChecking(false);
+        setImportOpen(true);
+        setImportError(
+          `Não foi possível recuperar a importação salva: ${error.message || String(error)}`,
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function cancelImport() {
+    if (importRecoveryChecking || importCancelling) return;
+    if (importBusy) {
+      importCancelRequestedRef.current = true;
+      setImportCancelling(true);
+      setImportProgress(current => current
+        ? { ...current, status: 'Cancelando: aguardando as operações em andamento...' }
+        : current);
+      return;
+    }
+
+    setImportCancelling(true);
+    try {
+      if (importRecoveryRef.current?.currentContainerId) {
+        await cleanupInterruptedImport(importRecoveryRef.current, true);
+      }
+      if (importRecoveryRef.current) await clearImportRecovery();
+      importRecoveryRef.current = null;
+      setImportOpen(false);
+      setImportMinimized(false);
+      setImportEntries([]);
+      setImportProgress(null);
+      setImportError('');
+    } catch (error) {
+      setImportError(`Não foi possível cancelar e limpar a importação: ${error.message || String(error)}`);
+    } finally {
+      setImportCancelling(false);
     }
   }
 
@@ -566,7 +919,12 @@ export default function App() {
           <button className="btn" type="button" onClick={() => setAddProductOpen(true)}>
             + Adicionar produto
           </button>
-          <button className="btn" type="button" onClick={() => fileInput.current?.click()} disabled={importBusy}>
+          <button
+            className="btn"
+            type="button"
+            onClick={() => fileInput.current?.click()}
+            disabled={importBusy || importRecoveryChecking}
+          >
             Importar contêiner
           </button>
           <input
@@ -610,13 +968,11 @@ export default function App() {
         <ImportDialog
           entries={importEntries}
           busy={importBusy}
+          cancelling={importCancelling}
+          cancelDisabled={importRecoveryChecking}
           error={importError}
           progress={importProgress}
-          onCancel={() => {
-            setImportOpen(false);
-            setImportEntries([]);
-            setImportProgress(null);
-          }}
+          onCancel={cancelImport}
           onImport={importContainer}
           onAddFiles={files => openImport(files, true)}
           onChangeName={(id, name) => setImportEntries(current => current.map(entry =>

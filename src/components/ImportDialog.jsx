@@ -4,6 +4,8 @@ import Modal from './Modal.jsx';
 export default function ImportDialog({
   entries,
   busy,
+  cancelling,
+  cancelDisabled,
   error,
   progress,
   onCancel,
@@ -25,7 +27,7 @@ export default function ImportDialog({
       <form onSubmit={submit}>
         <div className="import-dialog-toolbar">
           <p>{entries.length} planilha(s) selecionada(s)</p>
-          <button className="btn ghost" type="button" onClick={onMinimize} disabled={!busy}>
+          <button className="btn ghost" type="button" onClick={onMinimize} disabled={!busy || cancelling}>
             Minimizar
           </button>
         </div>
@@ -100,11 +102,16 @@ export default function ImportDialog({
         </button>
         {error && <p className="error-message" role="alert">{error}</p>}
         <div className="modal-actions">
-          <button className="btn ghost" type="button" onClick={onCancel} disabled={busy}>
-            Cancelar
+          <button
+            className="btn ghost"
+            type="button"
+            onClick={onCancel}
+            disabled={cancelling || cancelDisabled}
+          >
+            {cancelling ? 'Cancelando…' : 'Cancelar'}
           </button>
           <button className="btn" type="submit" disabled={busy || entries.length === 0}>
-            {busy ? 'Importando…' : `Importar ${entries.length} contêiner(es)`}
+            {cancelling ? 'Cancelando…' : busy ? 'Importando…' : `Importar ${entries.length} contêiner(es)`}
           </button>
         </div>
       </form>

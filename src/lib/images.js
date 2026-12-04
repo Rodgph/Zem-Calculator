@@ -33,9 +33,9 @@ export async function compressImage(file) {
   }
 }
 
-export async function uploadImage(file) {
+export async function uploadImage(file, requestedPath = '') {
   const blob = await compressImage(file);
-  const path = `${crypto.randomUUID()}.jpg`;
+  const path = requestedPath || `${crypto.randomUUID()}.jpg`;
   const { error } = await supabase.storage
     .from(IMAGE_BUCKET)
     .upload(path, blob, { contentType: 'image/jpeg' });
