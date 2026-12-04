@@ -107,6 +107,37 @@ test('scopes reusable image cache identities to the product, image slot, and ref
   assert.equal(buildImageCacheIdentity('', 'listing-1'), null);
 });
 
+test('runs variant images one at a time alongside standard listing images', async () => {
+  const { runImageTaskQueues } = require('../image-utils.js');
+  let activeTasks = 0;
+  let activeVariants = 0;
+  let maxActiveTasks = 0;
+  let maxActiveVariants = 0;
+  let overlapped = false;
+
+  await runImageTaskQueues({
+    listingTasks: ['listing-1', 'listing-2', 'listing-3'],
+    variantTasks: ['variant-1', 'variant-2'],
+    concurrency: 2,
+    processTask: async task => {
+      activeTasks += 1;
+      maxActiveTasks = Math.max(maxActiveTasks, activeTasks);
+      if (task.startsWith('variant')) {
+        activeVariants += 1;
+        maxActiveVariants = Math.max(maxActiveVariants, activeVariants);
+      }
+      if (task.startsWith('listing') && activeVariants > 0) overlapped = true;
+      await new Promise(resolve => setTimeout(resolve, 5));
+      if (task.startsWith('variant')) activeVariants -= 1;
+      activeTasks -= 1;
+    },
+  });
+
+  assert.equal(overlapped, true);
+  assert.equal(maxActiveVariants, 1);
+  assert.equal(maxActiveTasks, 2);
+});
+
 test('builds quantity-specific prompts that show the exact number of products', () => {
   const jobs = buildVariantImageJobs({
     variationType: 'quantity',

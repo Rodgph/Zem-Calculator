@@ -256,7 +256,58 @@
     }
   }
 
-  const api = { buildImageCacheIdentity, buildVariantImageJobs, withRetry, withTimeout };
+  async function runImageTaskQueues({
+    listingTasks = [],
+    variantTasks = [],
+    concurrency = 2,
+    processTask,
+    shouldStop = () => false,
+  }) {
+    if (typeof processTask !== 'function') {
+      throw new TypeError('Image task processor must be a function.');
+    }
+
+    const processSequentially = async tasks => {
+      for (const task of tasks) {
+        if (shouldStop()) return;
+        await processTask(task);
+      }
+    };
+
+    if (listingTasks.length && variantTasks.length) {
+      await Promise.all([
+        processSequentially(listingTasks),
+        processSequentially(variantTasks),
+      ]);
+      return;
+    }
+
+    if (variantTasks.length) {
+      await processSequentially(variantTasks);
+      return;
+    }
+
+    let nextTaskIndex = 0;
+    await Promise.all(Array.from(
+      { length: Math.min(concurrency, listingTasks.length) },
+      async () => {
+        while (!shouldStop()) {
+          const task = listingTasks[nextTaskIndex];
+          nextTaskIndex += 1;
+          if (!task) return;
+          await processTask(task);
+        }
+      },
+    ));
+  }
+
+  const api = {
+    buildImageCacheIdentity,
+    buildVariantImageJobs,
+    runImageTaskQueues,
+    withRetry,
+    withTimeout,
+  };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   } else {

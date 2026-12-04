@@ -378,22 +378,17 @@ async function runGeneration(port, product, onListing) {
       totalImages: listing.imagePrompts.length,
     });
 
-    const imageTasks = [
-      ...listing.imagePrompts.map((prompt, index) => ({ type: 'listing', index, prompt })),
-      ...variantImageJobs.map(job => ({ type: 'variant', job })),
-    ];
-    let nextImageTaskIndex = 0;
+    const listingImageTasks = listing.imagePrompts
+      .map((prompt, index) => ({ type: 'listing', index, prompt }));
+    const variantImageTasks = variantImageJobs
+      .map(job => ({ type: 'variant', job }));
     let activeRequests = 0;
     let completedImages = 0;
     let imageGenerationCancelled = false;
     const imageFailures = [];
     const imageControllers = new Set();
-    const generateImages = async () => {
-      while (!imageGenerationCancelled) {
-        const task = imageTasks[nextImageTaskIndex];
-        nextImageTaskIndex += 1;
-        if (!task) return;
-
+    const processImageTask = async task => {
+      if (imageGenerationCancelled) return;
         const startedAt = Date.now();
         const taskController = new AbortController();
         let taskTimedOut = false;
@@ -529,15 +524,15 @@ async function runGeneration(port, product, onListing) {
           clearTimeout(taskTimeout);
           imageControllers.delete(taskController);
         }
-      }
     };
 
-    const imageGenerationTask = Promise.all(
-      Array.from(
-        { length: Math.min(IMAGE_GENERATION_CONCURRENCY, imageTasks.length) },
-        () => generateImages(),
-      ),
-    ).then(() => {
+    const imageGenerationTask = IMAGE_UTILS.runImageTaskQueues({
+      listingTasks: listingImageTasks,
+      variantTasks: variantImageTasks,
+      concurrency: IMAGE_GENERATION_CONCURRENCY,
+      processTask: processImageTask,
+      shouldStop: () => imageGenerationCancelled,
+    }).then(() => {
       if (imageFailures.length) {
         const failedIndexes = imageFailures.map(failure => failure.index + 1).join(', ');
         const failureReason = imageFailures[0]?.message;
