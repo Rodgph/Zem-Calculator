@@ -42,6 +42,10 @@ function isSpreadsheet(file) {
   return /\.(xlsx|xls|csv)$/i.test(file.name);
 }
 
+function getContainerName(file) {
+  return file.name.replace(/\.(xlsx|xls|csv)$/i, '').trim();
+}
+
 function isNewerVersion(candidate, current) {
   const candidateParts = candidate.split('.').map(Number);
   const currentParts = current.split('.').map(Number);
@@ -82,11 +86,12 @@ export default function App() {
   const [loadingContainers, setLoadingContainers] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState(null);
-  const [pendingFile, setPendingFile] = useState(null);
+  const [importEntries, setImportEntries] = useState([]);
   const [importOpen, setImportOpen] = useState(false);
+  const [importMinimized, setImportMinimized] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState('');
-  const [importStatus, setImportStatus] = useState('');
+  const [importProgress, setImportProgress] = useState(null);
   const [draggingFile, setDraggingFile] = useState(false);
   const [addProductOpen, setAddProductOpen] = useState(false);
   const [extensionStatus, setExtensionStatus] = useState({ state: 'checking', installed: '', latest: '' });
@@ -188,41 +193,70 @@ export default function App() {
     window.setTimeout(() => setNotice(null), 5000);
   }
 
-  function openImport(file) {
-    if (!isSpreadsheet(file)) {
-      notify('Use uma planilha .xlsx, .xls ou .csv.', 'error');
-      return;
+  function openImport(files, append = false) {
+    const selectedFiles = Array.from(files || []);
+    const validFiles = selectedFiles.filter(isSpreadsheet);
+    if (validFiles.length !== selectedFiles.length) {
+      notify('Arquivos ignorados: use planilhas .xlsx, .xls ou .csv.', 'error');
     }
-    setPendingFile(file);
+    if (!validFiles.length) return;
+
+    const entries = validFiles.map(file => ({
+      id: window.crypto.randomUUID(),
+      file,
+      name: getContainerName(file),
+    }));
+    setImportEntries(current => append
+      ? [...current, ...entries]
+      : entries);
     setImportError('');
-    setImportStatus('');
+    if (!append) {
+      setImportProgress(null);
+      setImportMinimized(false);
+    }
     setImportOpen(true);
   }
 
-  async function importContainer(name) {
-    if (!name) {
-      setImportError('Informe o nome ou número do contêiner.');
-      return;
-    }
-    setImportBusy(true);
-    setImportError('');
-    setImportStatus('Lendo planilha...');
+  function updateImportProgress(containerIndex, totalContainers, entry, fraction, status) {
+    const boundedFraction = Math.max(0, Math.min(1, fraction));
+    const overallPercent = Math.min(
+      100,
+      Math.round(((containerIndex + boundedFraction) / totalContainers) * 100),
+    );
+    setImportProgress({
+      containerIndex: containerIndex + 1,
+      totalContainers,
+      fileName: entry.file.name,
+      status,
+      percent: overallPercent,
+    });
+  }
+
+  async function importSingleContainer(entry, containerIndex, totalContainers) {
+    const report = (fraction, status) => updateImportProgress(
+      containerIndex,
+      totalContainers,
+      entry,
+      fraction,
+      status,
+    );
     let containerId = null;
     const uploadedImagePaths = [];
 
     try {
-      const imported = await readContainerFile(pendingFile);
-      setImportStatus('Criando contêiner...');
+      report(0.02, 'Lendo planilha...');
+      const imported = await readContainerFile(entry.file);
+      report(0.08, 'Criando contêiner...');
       const { data: container, error: createError } = await supabase
         .from('containers')
-        .insert({ nome: name })
+        .insert({ nome: entry.name.trim() })
         .select()
         .single();
       if (createError) throw new Error(`Não foi possível criar o contêiner: ${createError.message}`);
       containerId = container.id;
 
       let completed = 0;
-      let rows = await mapWithConcurrency(imported, 3, async product => {
+      const rows = await mapWithConcurrency(imported, 3, async product => {
         async function uploadProductImage(loader, url, label) {
           if (!loader && !url) return null;
           try {
@@ -242,7 +276,10 @@ export default function App() {
           'secundária',
         );
         completed += 1;
-        setImportStatus(`Preparando produtos e imagens (${completed}/${imported.length})...`);
+        report(
+          0.1 + (0.35 * completed / imported.length),
+          `Preparando produtos e imagens (${completed}/${imported.length})...`,
+        );
         return {
           container_id: container.id,
           nome: product.nome,
@@ -278,7 +315,12 @@ export default function App() {
 
         const inputs = [...uniqueInputs.values()];
         let calculated = 0;
-        if (inputs.length) setImportStatus(`Buscando semelhantes na Shopee e conferindo as evidências (0/${inputs.length})...`);
+        report(
+          inputs.length ? 0.46 : 0.82,
+          inputs.length
+            ? `Buscando produtos semelhantes (0/${inputs.length})...`
+            : 'Sem categorias para calcular; continuando...',
+        );
         await mapWithConcurrency(inputs, 2, async input => {
           let prediction;
           try {
@@ -309,15 +351,18 @@ export default function App() {
           }
           categoryPredictions.set(input.key, prediction);
           calculated += 1;
-          setImportStatus(`Buscando semelhantes na Shopee e conferindo as evidências (${calculated}/${inputs.length})...`);
+          report(
+            0.46 + (0.36 * calculated / inputs.length),
+            `Buscando produtos semelhantes (${calculated}/${inputs.length})...`,
+          );
         });
 
-        rows = rows.map(product => {
+        rows.forEach((product, index) => {
           const imagePaths = [product.img_path, product.img_path_secondary].filter(Boolean);
           const key = getCategoryPredictionKey(product.nome, product.descricao, imagePaths);
           const prediction = categoryPredictions.get(key);
-          return prediction?.success
-            ? {
+          if (prediction?.success) {
+            rows[index] = {
               ...product,
               category_prediction: createCategoryPredictionRecord(
                 product.nome,
@@ -325,15 +370,16 @@ export default function App() {
                 prediction,
                 imagePaths,
               ),
-            }
-            : product;
+            };
+          }
         });
       } catch (error) {
         categoryPredictionSetupError = error.message || 'Não foi possível iniciar a classificação de categorias.';
       }
 
-      setImportStatus('Salvando produtos...');
+      report(0.86, 'Salvando produtos...');
       let categoryPredictionColumnUnavailable = false;
+      const batchCount = Math.ceil(rows.length / 500);
       for (let index = 0; index < rows.length; index += 500) {
         const batch = rows.slice(index, index + 500);
         const { error } = await supabase.from('products').insert(batch);
@@ -342,21 +388,20 @@ export default function App() {
           const withoutPredictions = batch.map(({ category_prediction, ...product }) => product);
           const retry = await supabase.from('products').insert(withoutPredictions);
           if (retry.error) throw new Error(`Erro ao importar produtos: ${retry.error.message}`);
-          continue;
+        } else if (error) {
+          throw new Error(`Erro ao importar produtos: ${error.message}`);
         }
-        if (error) throw new Error(`Erro ao importar produtos: ${error.message}`);
+        report(
+          0.86 + (0.14 * Math.ceil((index + batch.length) / 500) / batchCount),
+          `Salvando produtos (${Math.min(index + batch.length, rows.length)}/${rows.length})...`,
+        );
       }
 
-      await refreshContainers();
-      setImportOpen(false);
-      setPendingFile(null);
-      setImportStatus('');
-      navigate(`/produtos?container=${encodeURIComponent(container.id)}`);
       const imageCount = rows.reduce(
         (total, product) => total + Number(Boolean(product.img_path)) + Number(Boolean(product.img_path_secondary)),
         0,
       );
-      const categoryWarnings = [
+      const warnings = [
         categoryPredictionColumnUnavailable
           ? 'As categorias foram calculadas, mas não foram salvas: aplique supabase-product-category-prediction.sql no Supabase.'
           : '',
@@ -367,11 +412,13 @@ export default function App() {
           ? `${categoryPredictionFailures} categoria(s) não puderam ser calculadas.`
           : '',
       ].filter(Boolean);
-      notify(`${imageCount
-        ? `Contêiner importado com ${rows.length} produtos e ${imageCount} imagens.`
-        : `Contêiner importado com ${rows.length} produtos.`}${categoryWarnings.length
-        ? ` ${categoryWarnings.join(' ')}`
-        : ''}`);
+      report(1, `Contêiner concluído: ${rows.length} produtos preparados.`);
+      return {
+        container,
+        productCount: rows.length,
+        imageCount,
+        warnings,
+      };
     } catch (error) {
       let message = error.message || String(error);
       if (containerId) {
@@ -386,10 +433,61 @@ export default function App() {
         const failures = await removeImages(uploadedImagePaths);
         if (failures.length) message += ` Falha ao remover imagens enviadas: ${failures.join('; ')}`;
       }
-      setImportError(message);
+      throw new Error(message);
+    }
+  }
+
+  async function importContainer(entries) {
+    if (!entries.length || entries.some(entry => !entry.name.trim())) {
+      setImportError('Informe um nome para cada contêiner.');
+      return;
+    }
+    setImportBusy(true);
+    setImportError('');
+    const results = [];
+
+    try {
+      for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        try {
+          const result = await importSingleContainer(entry, index, entries.length);
+          results.push(result);
+          setImportEntries(entries.slice(index + 1));
+        } catch (error) {
+          setImportEntries(entries.slice(index));
+          const importedBeforeFailure = results.length;
+          throw new Error(
+            `${entry.name}: ${error.message || String(error)}${
+              importedBeforeFailure
+                ? ` ${importedBeforeFailure} contêiner(es) anterior(es) já foram importados.`
+                : ''
+            }`,
+          );
+        }
+      }
+
+      await refreshContainers();
+      const lastContainer = results[results.length - 1]?.container;
+      if (lastContainer) {
+        navigate(`/produtos?container=${encodeURIComponent(lastContainer.id)}`);
+      }
+      const totalProducts = results.reduce((total, result) => total + result.productCount, 0);
+      const totalImages = results.reduce((total, result) => total + result.imageCount, 0);
+      const warnings = [...new Set(results.flatMap(result => result.warnings))];
+      setImportOpen(false);
+      setImportMinimized(false);
+      setImportEntries([]);
+      setImportProgress(null);
+      notify(
+        `${results.length} contêiner(es) importado(s), ${totalProducts} produtos e ${totalImages} imagens.${
+          warnings.length ? ` ${warnings.join(' ')}` : ''
+        }`,
+      );
+    } catch (error) {
+      setImportError(error.message || String(error));
+      setImportMinimized(false);
     } finally {
       setImportBusy(false);
-      setImportStatus('');
     }
   }
 
@@ -417,8 +515,8 @@ export default function App() {
     event.preventDefault();
     dragDepth.current = 0;
     setDraggingFile(false);
-    const file = event.dataTransfer.files[0];
-    if (file) openImport(file);
+    if (importBusy) return;
+    if (event.dataTransfer.files.length) openImport(event.dataTransfer.files, importOpen);
   }
 
   return (
@@ -468,7 +566,7 @@ export default function App() {
           <button className="btn" type="button" onClick={() => setAddProductOpen(true)}>
             + Adicionar produto
           </button>
-          <button className="btn" type="button" onClick={() => fileInput.current?.click()}>
+          <button className="btn" type="button" onClick={() => fileInput.current?.click()} disabled={importBusy}>
             Importar contêiner
           </button>
           <input
@@ -476,9 +574,9 @@ export default function App() {
             className="visually-hidden"
             type="file"
             accept=".xlsx,.xls,.csv"
+            multiple
             onChange={event => {
-              const file = event.target.files?.[0];
-              if (file) openImport(file);
+              if (event.target.files?.length) openImport(event.target.files, importOpen);
               event.target.value = '';
             }}
           />
@@ -507,20 +605,49 @@ export default function App() {
         <Route path="*" element={<NotFound />} />
       </Routes>
 
-      {draggingFile && <div className="file-drop-hint">Solte a planilha para importar um contêiner</div>}
-      {importOpen && pendingFile && (
+      {draggingFile && <div className="file-drop-hint">Solte uma ou mais planilhas para importar contêineres</div>}
+      {importOpen && !importMinimized && (
         <ImportDialog
-          file={pendingFile}
+          entries={importEntries}
           busy={importBusy}
           error={importError}
-          status={importStatus}
+          progress={importProgress}
           onCancel={() => {
             setImportOpen(false);
-            setPendingFile(null);
-            setImportStatus('');
+            setImportEntries([]);
+            setImportProgress(null);
           }}
           onImport={importContainer}
+          onAddFiles={files => openImport(files, true)}
+          onChangeName={(id, name) => setImportEntries(current => current.map(entry =>
+            entry.id === id ? { ...entry, name } : entry,
+          ))}
+          onRemove={id => setImportEntries(current => current.filter(entry => entry.id !== id))}
+          onMinimize={() => setImportMinimized(true)}
         />
+      )}
+      {importOpen && importMinimized && (
+        <aside className="import-progress-float" role="status" aria-live="polite">
+          <div className="import-progress-float-heading">
+            <strong>Importação em andamento</strong>
+            <button className="btn ghost" type="button" onClick={() => setImportMinimized(false)}>
+              Restaurar
+            </button>
+          </div>
+          <progress
+            className="import-progress-bar"
+            max="100"
+            value={importProgress?.percent || 0}
+            aria-label="Progresso da importação de contêineres"
+          />
+          <p>
+            {importProgress
+              ? `Contêiner ${importProgress.containerIndex}/${importProgress.totalContainers}: ${importProgress.fileName}`
+              : `${importEntries.length} contêiner(es) na fila`}
+          </p>
+          <span>{importProgress?.status || 'Preparando importação...'}</span>
+          {importProgress && <b>{importProgress.percent}%</b>}
+        </aside>
       )}
     </div>
   );

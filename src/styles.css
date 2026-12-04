@@ -374,6 +374,24 @@ h2 { font-size: 21px; }
 .field input:focus { border-color: rgba(145,240,202,.48); box-shadow: 0 0 0 3px rgba(90,214,172,.12); }
 .file-name { overflow: hidden; color: var(--muted); text-overflow: ellipsis; font-size: 12px; }
 .import-progress { margin: 12px 0; color: var(--green); font-size: 12px; }
+.import-dialog-toolbar, .import-progress-heading, .import-entry-heading, .import-progress-float-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.import-dialog-toolbar { margin: -7px 0 14px; }
+.import-dialog-toolbar p, .import-entry-heading .file-name, .import-progress-details .file-name { min-width: 0; margin: 0; }
+.import-entry-list { display: grid; gap: 10px; max-height: min(42vh, 360px); overflow: auto; padding: 1px 3px 1px 1px; }
+.import-entry { min-width: 0; padding: 10px 12px 1px; border: 1px solid rgba(235,242,255,.1); border-radius: 9px; background: rgba(255,255,255,.025); }
+.import-entry-heading .file-name { white-space: nowrap; }
+.import-entry .field { margin: 9px 0 10px; }
+.import-entry .field input { height: 39px; }
+.import-add-files { margin-top: 12px; }
+.import-progress-details { margin: 0 0 14px; padding: 12px; border: 1px solid rgba(145,240,202,.2); border-radius: 9px; background: rgba(37,130,96,.08); }
+.import-progress-details .file-name { margin-top: 9px; white-space: nowrap; }
+.import-progress-details .import-progress { margin: 7px 0 0; }
+.import-progress-bar { display: block; width: 100%; height: 9px; margin: 9px 0; accent-color: var(--green); }
+.import-progress-float { position: fixed; z-index: 31; right: 20px; bottom: 20px; width: min(420px, calc(100vw - 32px)); padding: 15px; border: 1px solid rgba(145,240,202,.28); border-radius: 14px; color: var(--text); background: linear-gradient(145deg, rgba(38,44,58,.97), rgba(15,18,27,.98)); box-shadow: 0 15px 50px rgba(0,0,0,.5); backdrop-filter: blur(24px) saturate(150%); }
+.import-progress-float-heading strong { font-size: 13px; }
+.import-progress-float p { margin: 6px 0 3px; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.import-progress-float > span { display: block; padding-right: 45px; color: var(--green); font-size: 12px; }
+.import-progress-float > b { position: absolute; right: 16px; bottom: 16px; font-size: 12px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
 .ad-image-selector-popover { position: fixed; z-index: 1200; width: min(1200px, calc(100vw - 16px)); overflow: hidden; padding: 12px; border: 1px solid rgba(238,245,255,.17); border-radius: 16px; color: var(--text); background: linear-gradient(145deg, rgba(38,44,58,.97), rgba(15,18,27,.98)); box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 18px 55px rgba(0,0,0,.52); backdrop-filter: blur(24px) saturate(160%); }
 .ad-image-selector-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
