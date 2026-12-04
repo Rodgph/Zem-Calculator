@@ -1,11 +1,94 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  buildVariantAttributeGroups,
+  buildVariantAttributeMap,
   buildVariantMap,
+  findUniqueVariantByAttributes,
   findUniqueVariant,
+  getUpSellerAttributeAliases,
   mergeVariantPrices,
   parseQuantity,
 } = require('../variant-utils.js');
+
+test('keeps kit quantity distinct from a product size attribute', () => {
+  assert.deepEqual(getUpSellerAttributeAliases('Quantidade'), [
+    'quantidade',
+    'quantity',
+  ]);
+});
+
+test('groups AI attributes independently and deduplicates their options', () => {
+  const groups = buildVariantAttributeGroups([
+    {
+      sku: 'WJ-3176-A',
+      attributes: [
+        { name: 'Cor', value: 'Preto' },
+        { name: 'Modelo', value: 'A' },
+        { name: 'Tamanho', value: 'Pequeno' },
+      ],
+    },
+    {
+      sku: 'WJ-3176-B',
+      attributes: [
+        { name: 'cor', value: ' preto ' },
+        { name: 'Modelo', value: 'B' },
+        { name: 'Tamanho', value: 'Grande' },
+      ],
+    },
+    {
+      sku: 'WJ-3176-C',
+      attributes: [
+        { name: 'Cor', value: 'Branco' },
+        { name: 'Modelo', value: 'C' },
+        { name: 'Tamanho', value: 'Grande' },
+      ],
+    },
+  ]);
+
+  assert.deepEqual(groups, [
+    { name: 'Cor', options: ['Preto', 'Branco'] },
+    { name: 'Modelo', options: ['A', 'B', 'C'] },
+    { name: 'Tamanho', options: ['Pequeno', 'Grande'] },
+  ]);
+});
+
+test('does not create attribute groups with only one distinct option', () => {
+  assert.deepEqual(buildVariantAttributeGroups([
+    { sku: 'BASE', attributes: [{ name: 'Material', value: 'Aço' }] },
+    { sku: 'VAR', attributes: [{ name: 'Material', value: 'aço' }] },
+  ]), []);
+});
+
+test('maps each generated row to its SKU using two independent attributes', () => {
+  const products = [
+    { sku: 'A', listingPrice: 40.99, promotionPrice: 20.99 },
+    { sku: 'B', listingPrice: 45.99, promotionPrice: 22.99 },
+    { sku: 'C', listingPrice: 49.99, promotionPrice: 24.99 },
+  ];
+  const attributes = [
+    { sku: 'A', attributes: [{ name: 'Tamanho', value: 'Pequeno' }, { name: 'Modelo', value: 'Universal' }] },
+    { sku: 'B', attributes: [{ name: 'Tamanho', value: 'Grande' }, { name: 'Modelo', value: 'Universal' }] },
+    { sku: 'C', attributes: [{ name: 'Tamanho', value: 'Grande' }, { name: 'Modelo', value: 'Diagonal' }] },
+  ];
+  const { groups, variants } = buildVariantAttributeMap(products, attributes);
+
+  assert.equal(groups.length, 2);
+  assert.equal(findUniqueVariantByAttributes(variants, 'Grande Universal', groups).sku, 'B');
+  assert.equal(findUniqueVariantByAttributes(variants, 'Grande Diagonal', groups).promotionPrice, 24.99);
+  assert.equal(findUniqueVariantByAttributes(variants, 'Pequeno Diagonal', groups), null);
+});
+
+test('does not guess a variant when multiple SKUs have the same attribute combination', () => {
+  const groups = [
+    { name: 'Modelo', options: ['Universal', 'Diagonal'] },
+    { name: 'Tamanho', options: ['Pequeno', 'Grande'] },
+  ];
+  const variants = new Map([
+    [JSON.stringify(['universal', 'pequeno']), [{ sku: 'SKU-A' }, { sku: 'SKU-B' }]],
+  ]);
+  assert.equal(findUniqueVariantByAttributes(variants, 'Universal Pequeno', groups), null);
+});
 
 test('maps kit rows by quantity and defaults the base product to one unit', () => {
   const products = [
@@ -58,6 +141,17 @@ test('leaves ambiguous combinations and low-confidence colors unresolved', () =>
   assert.equal(parseQuantity('kit com 12 unidades'), 12);
   assert.equal(parseQuantity('kit com 2 peças'), 2);
   assert.equal(parseQuantity('sem quantidade'), null);
+});
+
+test('does not map generic model or size variations as color/quantity combinations', () => {
+  const products = [
+    { sku: 'WJ-3176-A', title: 'Modelo A, tamanho pequeno' },
+    { sku: 'WJ-3176-B', title: 'Modelo B, tamanho grande' },
+  ];
+  const variants = buildVariantMap(products, [], 'attributes');
+
+  assert.equal(variants.size, 0);
+  assert.equal(findUniqueVariant(variants, 'B', 1, 'attributes'), null);
 });
 
 test('preserves catalog prices when the generator omits per-variant prices', () => {

@@ -289,6 +289,15 @@ h2 { font-size: 21px; }
 .products-table tbody tr:hover { background: rgba(255,255,255,.045); }
 .product-name-cell { min-width: 220px; }
 .product-ident { display: flex; align-items: center; gap: 10px; }
+.drag-product-control { position: relative; display: flex; flex: 0 0 24px; }
+.drag-product-handle { display: grid; flex: 0 0 24px; place-items: center; width: 24px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 6px; color: #a5b0c1; background: transparent; font-size: 15px; letter-spacing: -3px; cursor: grab; }
+.drag-product-handle:hover { border-color: var(--border); color: var(--green); background: rgba(255,255,255,.06); }
+.drag-product-handle:active { cursor: grabbing; }
+.unlink-manual-variant-handle { color: #f0a6a6; cursor: pointer; font-size: 18px; letter-spacing: 0; }
+.unlink-manual-variant-handle:hover, .unlink-manual-variant-handle:focus-visible { border-color: rgba(240,166,166,.4); color: #ffd2d2; background: rgba(255,255,255,.08); outline: none; }
+.product-dragging { opacity: .48; }
+.product-drop-target { outline: 2px dashed rgba(145,240,202,.72); outline-offset: -3px; background: rgba(55,155,119,.14) !important; }
+.product-drop-hint { color: var(--green) !important; font-size: 10px !important; }
 .listing-created-checkbox { display: grid; flex: 0 0 18px; place-items: center; width: 18px; height: 18px; cursor: pointer; }
 .listing-created-checkbox input { width: 16px; height: 16px; margin: 0; accent-color: var(--green); cursor: pointer; }
 .listing-created-checkbox input:disabled { cursor: wait; opacity: .6; }
@@ -365,6 +374,24 @@ h2 { font-size: 21px; }
 .field input:focus { border-color: rgba(145,240,202,.48); box-shadow: 0 0 0 3px rgba(90,214,172,.12); }
 .file-name { overflow: hidden; color: var(--muted); text-overflow: ellipsis; font-size: 12px; }
 .import-progress { margin: 12px 0; color: var(--green); font-size: 12px; }
+.import-dialog-toolbar, .import-progress-heading, .import-entry-heading, .import-progress-float-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.import-dialog-toolbar { margin: -7px 0 14px; }
+.import-dialog-toolbar p, .import-entry-heading .file-name, .import-progress-details .file-name { min-width: 0; margin: 0; }
+.import-entry-list { display: grid; gap: 10px; max-height: min(42vh, 360px); overflow: auto; padding: 1px 3px 1px 1px; }
+.import-entry { min-width: 0; padding: 10px 12px 1px; border: 1px solid rgba(235,242,255,.1); border-radius: 9px; background: rgba(255,255,255,.025); }
+.import-entry-heading .file-name { white-space: nowrap; }
+.import-entry .field { margin: 9px 0 10px; }
+.import-entry .field input { height: 39px; }
+.import-add-files { margin-top: 12px; }
+.import-progress-details { margin: 0 0 14px; padding: 12px; border: 1px solid rgba(145,240,202,.2); border-radius: 9px; background: rgba(37,130,96,.08); }
+.import-progress-details .file-name { margin-top: 9px; white-space: nowrap; }
+.import-progress-details .import-progress { margin: 7px 0 0; }
+.import-progress-bar { display: block; width: 100%; height: 9px; margin: 9px 0; accent-color: var(--green); }
+.import-progress-float { position: fixed; z-index: 31; right: 20px; bottom: 20px; width: min(420px, calc(100vw - 32px)); padding: 15px; border: 1px solid rgba(145,240,202,.28); border-radius: 14px; color: var(--text); background: linear-gradient(145deg, rgba(38,44,58,.97), rgba(15,18,27,.98)); box-shadow: 0 15px 50px rgba(0,0,0,.5); backdrop-filter: blur(24px) saturate(150%); }
+.import-progress-float-heading strong { font-size: 13px; }
+.import-progress-float p { margin: 6px 0 3px; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.import-progress-float > span { display: block; padding-right: 45px; color: var(--green); font-size: 12px; }
+.import-progress-float > b { position: absolute; right: 16px; bottom: 16px; font-size: 12px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
 .ad-image-selector-popover { position: fixed; z-index: 1200; width: min(1200px, calc(100vw - 16px)); overflow: hidden; padding: 12px; border: 1px solid rgba(238,245,255,.17); border-radius: 16px; color: var(--text); background: linear-gradient(145deg, rgba(38,44,58,.97), rgba(15,18,27,.98)); box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 18px 55px rgba(0,0,0,.52); backdrop-filter: blur(24px) saturate(160%); }
 .ad-image-selector-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }

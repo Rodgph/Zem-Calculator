@@ -28,12 +28,19 @@ import {
   getUpsellerPromotionPrice,
   parseAmount,
 } from '../lib/pricing.js';
-import { publicImageUrl, removeImages, uploadImage, uploadReferenceCrop } from '../lib/images.js';
+import {
+  fingerprintReferenceImages,
+  publicImageUrl,
+  removeImages,
+  uploadImage,
+  uploadReferenceCrop,
+} from '../lib/images.js';
 import {
   compareProductsByCode,
   getSkuVariationMap,
   matchesSkuPrefix,
 } from '../lib/sku.js';
+import { getManualVariantGroups } from '../lib/product-variants.mjs';
 
 const PAGE_SIZE = 500;
 const MARKET_BY_KEY = Object.fromEntries(MARKETS.map(market => [market.key, market]));
@@ -124,6 +131,16 @@ function ProductRow({
   hasVariants = false,
   indentLevel = 0,
   skuVariation,
+  isManualVariant = false,
+  manualVariantParentSku,
+  canDragProduct = false,
+  isDraggingProduct = false,
+  isDropTarget = false,
+  onStartProductDrag,
+  onEndProductDrag,
+  onDragOverProduct,
+  onDropProduct,
+  onUnlinkManualVariant,
   listingType = 'simple',
   displayImagePath,
   displaySecondaryImagePath,
@@ -372,10 +389,63 @@ function ProductRow({
   }
 
   return (
-    <tr ref={categoryRowRef} className={indentLevel > 0 ? 'kit-row' : undefined}>
+    <tr
+      ref={categoryRowRef}
+      className={[
+        indentLevel > 0 ? 'kit-row' : '',
+        isManualVariant ? 'manual-variant-row' : '',
+        isDraggingProduct ? 'product-dragging' : '',
+        isDropTarget ? 'product-drop-target' : '',
+      ].filter(Boolean).join(' ')}
+      onDragOver={event => {
+        if (!onDropProduct || isDraggingProduct) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+        onDragOverProduct?.(product);
+      }}
+      onDrop={event => {
+        if (!onDropProduct) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const sourceId = event.dataTransfer.getData('text/plain');
+        if (sourceId && sourceId !== String(product.id)) {
+          onDropProduct(product, sourceId);
+        }
+      }}
+    >
       <td className="product-name-cell">
         <div className={`product-ident${indentLevel === 1 ? ' kit-ident' : ''}${indentLevel > 1 ? ' kit-ident-deep' : ''}`}>
           {indentLevel > 0 && <span className="kit-branch" aria-hidden="true">↳</span>}
+          {canDragProduct && (
+            <div className="drag-product-control">
+              <button
+                className={`drag-product-handle${isManualVariant ? ' unlink-manual-variant-handle' : ''}`}
+                type="button"
+                draggable={!isManualVariant}
+                title={isManualVariant
+                  ? `Remover vínculo com o SKU base ${manualVariantParentSku || ''}`
+                  : 'Arraste este item para o SKU base'}
+                aria-label={isManualVariant
+                  ? `Remover vínculo de ${product.sku} com o SKU base ${manualVariantParentSku || ''}`
+                  : `Arrastar ${product.nome || product.sku} para um SKU base`}
+                onClick={isManualVariant
+                  ? () => onUnlinkManualVariant?.(product)
+                  : undefined}
+                onDragStart={event => {
+                  if (isManualVariant) {
+                    event.preventDefault();
+                    return;
+                  }
+                  event.dataTransfer.effectAllowed = 'move';
+                  event.dataTransfer.setData('text/plain', String(product.id));
+                  onStartProductDrag?.(product);
+                }}
+                onDragEnd={onEndProductDrag}
+              >
+                {isManualVariant ? '×' : '⋮⋮'}
+              </button>
+            </div>
+          )}
           {showListingStatus && (
             <label className="listing-created-checkbox" title="Marcar se o anúncio deste item já foi criado">
               <input
@@ -461,6 +531,14 @@ function ProductRow({
                 aria-label={`SKU do produto ${product.nome || product.sku}`}
               />
             </small>
+            {isManualVariant && (
+              <small className="sku-variation-badge sku-variation-member">
+                Vinculada manualmente ao SKU base {manualVariantParentSku || ''}
+              </small>
+            )}
+            {isDropTarget && (
+              <small className="product-drop-hint">Solte aqui para adicionar como variação</small>
+            )}
             {groupedProductCount > 1 && (
               <small
                 className="grouped-product-count"
@@ -490,6 +568,7 @@ function ProductRow({
                   color: 'Variação de cor',
                   quantity: 'Variação de quantidade',
                   color_quantity: 'Variação de cor e quantidade',
+                  attributes: 'Variação por atributos',
                 }[listingType]}
               </small>
             )}
@@ -802,6 +881,9 @@ export default function ContainerPage({
   const [addBusy, setAddBusy] = useState(false);
   const [productToKit, setProductToKit] = useState(null);
   const [kitBusy, setKitBusy] = useState(false);
+  const [draggedProductId, setDraggedProductId] = useState(null);
+  const [dropTargetProductId, setDropTargetProductId] = useState(null);
+  const [variantLinkBusy, setVariantLinkBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [productToDelete, setProductToDelete] = useState(null);
@@ -947,6 +1029,7 @@ export default function ContainerPage({
   const productGroups = useMemo(() => {
     const productsById = new Map(products.map(product => [String(product.id), product]));
     const childrenByParent = new Map();
+    const manualVariantsByParent = getManualVariantGroups(products);
     products.forEach(product => {
       if (product.parent_product_id == null) return;
       const parentId = String(product.parent_product_id);
@@ -956,7 +1039,7 @@ export default function ContainerPage({
     });
     const parentsWithKits = new Set(
       products
-        .filter(product => product.parent_product_id != null)
+        .filter(product => product.parent_product_id != null && product.kit_quantity != null)
         .map(product => String(product.parent_product_id)),
     );
     const getRelatedProducts = product => {
@@ -964,7 +1047,10 @@ export default function ContainerPage({
         ? productsById.get(String(product.parent_product_id)) || product
         : product;
       const colorFamily = skuVariations.get(String(familyProduct.id));
-      const familyMembers = colorFamily?.members || [familyProduct];
+      const familyMembers = [...new Map([
+        ...(colorFamily?.members || [familyProduct]),
+        ...(manualVariantsByParent.get(String(familyProduct.id)) || []),
+      ].map(member => [String(member.id), member])).values()];
       const candidates = new Map([[String(product.id), product]]);
       familyMembers.forEach(member => {
         candidates.set(String(member.id), member);
@@ -978,12 +1064,17 @@ export default function ContainerPage({
       const familyProduct = product.parent_product_id != null
         ? productsById.get(String(product.parent_product_id)) || product
         : product;
-      const colorFamily = skuVariations.get(String(familyProduct.id));
-      const familyMembers = colorFamily?.members || [familyProduct];
-      const hasColor = Boolean(colorFamily);
+      const skuFamily = skuVariations.get(String(familyProduct.id));
+      const familyMembers = [...new Map([
+        ...(skuFamily?.members || [familyProduct]),
+        ...(manualVariantsByParent.get(String(familyProduct.id)) || []),
+      ].map(member => [String(member.id), member])).values()];
+      const hasSkuFamily = Boolean(
+        skuFamily || manualVariantsByParent.get(String(familyProduct.id))?.length,
+      );
       const hasQuantity = familyMembers.some(member => parentsWithKits.has(String(member.id)));
-      if (hasColor && hasQuantity) return 'color_quantity';
-      if (hasColor) return 'color';
+      if (hasSkuFamily && hasQuantity) return 'attributes';
+      if (hasSkuFamily) return 'attributes';
       if (hasQuantity) return 'quantity';
       return 'simple';
     };
@@ -1062,12 +1153,14 @@ export default function ContainerPage({
 
     if (scope !== 'container') {
       const groups = [];
-      const handledColorFamilies = new Set();
+      const handledFamilies = new Set();
       const productsToShow = scope === 'all'
         ? sortedProducts.filter(product => product.parent_product_id == null)
         : sortedProducts;
       (scope === 'all' ? uniqueBySku(productsToShow) : productsToShow).forEach(product => {
-        const rootId = colorRootByProductId.get(String(product.id));
+        const productId = String(product.id);
+        const rootId = colorRootByProductId.get(productId)
+          || (manualVariantsByParent.has(productId) ? productId : null);
         if (!rootId) {
           if (matchesGroup(product)) {
             groups.push({
@@ -1082,28 +1175,35 @@ export default function ContainerPage({
           }
           return;
         }
-        if (handledColorFamilies.has(rootId)) return;
-        handledColorFamilies.add(rootId);
+        if (handledFamilies.has(rootId)) return;
+        handledFamilies.add(rootId);
 
-        const family = colorFamiliesByRoot.get(rootId);
-        const matchingVariants = family.colorMembers.filter(matchesGroup);
-        if (!matchesGroup(family.product) && matchingVariants.length === 0) return;
+        const colorFamily = colorFamiliesByRoot.get(rootId);
+        const familyProduct = colorFamily?.product || productsById.get(rootId);
+        const familyMembers = [
+          ...(colorFamily?.colorMembers || []).map(variant => ({ product: variant, manual: false })),
+          ...(manualVariantsByParent.get(rootId) || []).map(variant => ({ product: variant, manual: true })),
+        ];
+        const matchingVariants = familyMembers.filter(({ product: variant }) => matchesGroup(variant));
+        if (!matchesGroup(familyProduct) && matchingVariants.length === 0) return;
         groups.push({
-          product: family.product,
+          product: familyProduct,
           kits: [],
-          colorVariants: matchingVariants.map(variant => ({
+          colorVariants: matchingVariants.map(({ product: variant, manual }) => ({
             product: variant,
             kits: [],
             colorVariants: [],
             groupedProducts: groupedProductsFor(variant),
             skuVariation: skuVariations.get(String(variant.id)),
+            isManualVariant: manual,
+            manualVariantParentSku: manual ? familyProduct.sku : undefined,
             listingType: getListingType(variant),
             relatedProducts: getRelatedProducts(variant),
           })),
-          groupedProducts: groupedProductsFor(family.product),
+          groupedProducts: groupedProductsFor(familyProduct),
           skuVariation: skuVariations.get(rootId),
-          listingType: getListingType(family.product),
-          relatedProducts: getRelatedProducts(family.product),
+          listingType: getListingType(familyProduct),
+          relatedProducts: getRelatedProducts(familyProduct),
         });
       });
       return groups.sort((left, right) => compareProductsByCode(left.product, right.product, direction));
@@ -1112,7 +1212,11 @@ export default function ContainerPage({
     const productIds = new Set(sortedProducts.map(product => String(product.id)));
     const kitsByParent = new Map();
     sortedProducts.forEach(product => {
-      if (!product.parent_product_id || !productIds.has(String(product.parent_product_id))) return;
+      if (
+        product.parent_product_id == null
+        || product.kit_quantity == null
+        || !productIds.has(String(product.parent_product_id))
+      ) return;
       const parentId = String(product.parent_product_id);
       const kits = kitsByParent.get(parentId) || [];
       kits.push(product);
@@ -1132,8 +1236,13 @@ export default function ContainerPage({
           }));
         const productMatches = matches(product);
         const colorFamily = colorFamiliesByRoot.get(String(product.id));
-        const colorVariants = (colorFamily?.colorMembers || [])
-          .map(variant => {
+        const familyMembers = [
+          ...(colorFamily?.colorMembers || []).map(variant => ({ product: variant, manual: false })),
+          ...(manualVariantsByParent.get(String(product.id)) || [])
+            .map(variant => ({ product: variant, manual: true })),
+        ];
+        const colorVariants = familyMembers
+          .map(({ product: variant, manual }) => {
             const variantKits = kitsByParent.get(String(variant.id)) || [];
             const matchingVariantKits = variantKits
               .filter(matches)
@@ -1146,6 +1255,8 @@ export default function ContainerPage({
               kits: matchingVariantKits,
               colorVariants: [],
               skuVariation: skuVariations.get(String(variant.id)),
+              isManualVariant: manual,
+              manualVariantParentSku: manual ? product.sku : undefined,
               listingType: getListingType(variant),
               relatedProducts: getRelatedProducts(variant),
               visible: matches(variant) || matchingVariantKits.length > 0,
@@ -1165,8 +1276,8 @@ export default function ContainerPage({
       })
       .filter(group => group.visible);
   }, [codeOrder, filter, products, scope, skuPrefix, skuVariations]);
-  const productCount = products.filter(product => !product.parent_product_id).length;
-  const kitCount = products.length - productCount;
+  const kitCount = products.filter(product => product.kit_quantity != null).length;
+  const productCount = products.length - kitCount;
   const createdListingCount = products.filter(product => product.listing_created).length;
   const containerCompletion = products.length
     ? Math.round((createdListingCount / products.length) * 100)
@@ -1377,7 +1488,7 @@ export default function ContainerPage({
     });
     const candidateProducts = [...candidateProductsBySku.values()];
     if (candidateProducts.length > 20) {
-      onNotice('A família tem mais de 20 opções; reduza a família antes de pedir a classificação por IA.', 'error');
+      onNotice('A família contém mais de 20 produtos ou kits. Reduza as opções relacionadas antes de pedir a classificação por IA.', 'error');
       return false;
     }
     const getCandidateShopeePrice = candidate => {
@@ -1460,6 +1571,15 @@ export default function ContainerPage({
         : item));
 
       const referenceImageUrls = [];
+      let imageReferenceFingerprint = null;
+      try {
+        imageReferenceFingerprint = await fingerprintReferenceImages(values.referenceImages);
+      } catch (error) {
+        onNotice(
+          `Não foi possível preparar o reaproveitamento das imagens; esta solicitação seguirá sem cache. ${error.message || ''}`,
+          'error',
+        );
+      }
       for (const referenceImage of values.referenceImages) {
         const uploaded = await uploadReferenceCrop(referenceImage);
         temporaryImagePaths.push(uploaded.path);
@@ -1475,6 +1595,7 @@ export default function ContainerPage({
         sku: product.sku || '',
         preferredCategoryPath,
         images: referenceImageUrls,
+        imageReferenceFingerprint,
         temporaryImagePaths,
         skuFamily,
         relatedProducts: candidateProducts.map(candidate => {
@@ -1488,9 +1609,10 @@ export default function ContainerPage({
             image: candidate.img_path || candidate.img_path_secondary
               ? publicImageUrl(candidate.img_path || candidate.img_path_secondary)
               : '',
-            parentSku: candidate.parent_product_id != null
+            parentSku: candidate.parent_product_id != null && candidate.kit_quantity != null
               ? products.find(item => String(item.id) === String(candidate.parent_product_id))?.sku || null
               : null,
+            manuallyLinked: candidate.parent_product_id != null && candidate.kit_quantity == null,
             kitQuantity: candidate.parent_product_id != null
               && candidate.kit_quantity != null
               && Number.isFinite(Number(candidate.kit_quantity))
@@ -1686,6 +1808,87 @@ export default function ContainerPage({
     }
   }
 
+  async function saveManualVariantParent(product, parentProduct) {
+    if (variantLinkBusy) return false;
+    if (scope !== 'container' || !id) {
+      onNotice('A associação manual só está disponível dentro de um contêiner.', 'error');
+      return false;
+    }
+
+    const currentProduct = products.find(item => String(item.id) === String(product.id));
+    const currentParent = parentProduct
+      ? products.find(item => String(item.id) === String(parentProduct.id))
+      : null;
+    if (
+      !currentProduct
+      || String(currentProduct.container_id) !== String(id)
+      || currentProduct.kit_quantity != null
+    ) {
+      onNotice('Este item não pode ser associado como variação.', 'error');
+      return false;
+    }
+    if (parentProduct && (
+      !currentParent
+      || String(currentParent.container_id) !== String(id)
+      || currentParent.parent_product_id != null
+      || currentParent.kit_quantity != null
+      || String(currentParent.id) === String(currentProduct.id)
+    )) {
+      onNotice('Solte o item sobre um produto base válido do mesmo contêiner.', 'error');
+      return false;
+    }
+    if (products.some(item =>
+      String(item.parent_product_id) === String(currentProduct.id))) {
+      onNotice('Desvincule primeiro os itens que já dependem deste produto.', 'error');
+      return false;
+    }
+    if (
+      parentProduct
+      && String(currentProduct.parent_product_id) === String(currentParent.id)
+    ) {
+      return true;
+    }
+
+    setVariantLinkBusy(true);
+    try {
+      let query = supabase
+        .from('products')
+        .update({ parent_product_id: currentParent?.id || null })
+        .eq('id', currentProduct.id)
+        .eq('container_id', id);
+      query = currentProduct.parent_product_id == null
+        ? query.is('parent_product_id', null)
+        : query.eq('parent_product_id', currentProduct.parent_product_id);
+
+      const { data, error } = await query.select().single();
+      if (error) throw new Error(error.message);
+
+      setProducts(current => current.map(item =>
+        String(item.id) === String(currentProduct.id)
+          ? { ...item, ...data }
+          : item));
+      onNotice(parentProduct
+        ? `${currentProduct.sku} vinculado manualmente a ${currentParent.sku}.`
+        : `${currentProduct.sku} desvinculado do produto base.`);
+      return true;
+    } catch (error) {
+      onNotice(`Não foi possível salvar a associação: ${error.message || String(error)}`, 'error');
+      return false;
+    } finally {
+      setVariantLinkBusy(false);
+    }
+  }
+
+  async function handleProductDrop(targetProduct, sourceId) {
+    setDropTargetProductId(null);
+    const sourceProduct = products.find(item => String(item.id) === String(sourceId));
+    if (!sourceProduct) {
+      onNotice('Não consegui identificar o item arrastado.', 'error');
+      return;
+    }
+    await saveManualVariantParent(sourceProduct, targetProduct);
+  }
+
   async function saveNewKit(product, values) {
     setKitBusy(true);
     try {
@@ -1801,7 +2004,27 @@ export default function ContainerPage({
   }
 
   function renderProductGroup(group, indentLevel = 0) {
-    const { product, kits, colorVariants, skuVariation, listingType, relatedProducts } = group;
+    const {
+      product,
+      kits,
+      colorVariants,
+      skuVariation,
+      isManualVariant = false,
+      manualVariantParentSku,
+      listingType,
+      relatedProducts,
+    } = group;
+    const productId = String(product.id);
+    const hasChildProducts = products.some(item =>
+      String(item.parent_product_id) === productId);
+    const canDropProduct = scope === 'container'
+      && product.parent_product_id == null
+      && product.kit_quantity == null
+      && !variantLinkBusy;
+    const canDragProduct = scope === 'container'
+      && product.kit_quantity == null
+      && !hasChildProducts
+      && !variantLinkBusy;
     const groupedProducts = group.groupedProducts || [product];
     const groupedProductNames = [...new Set(
       [product.nome, ...groupedProducts.map(item => item.nome)]
@@ -1824,6 +2047,24 @@ export default function ContainerPage({
           hasVariants={kits.length > 0}
           indentLevel={indentLevel}
           skuVariation={skuVariation}
+          isManualVariant={isManualVariant}
+          manualVariantParentSku={manualVariantParentSku}
+          canDragProduct={canDragProduct}
+          isDraggingProduct={draggedProductId === productId}
+          isDropTarget={canDropProduct
+            && draggedProductId != null
+            && draggedProductId !== productId
+            && dropTargetProductId === productId}
+          onStartProductDrag={() => setDraggedProductId(productId)}
+          onEndProductDrag={() => {
+            setDraggedProductId(null);
+            setDropTargetProductId(null);
+          }}
+          onDragOverProduct={() => setDropTargetProductId(productId)}
+          onDropProduct={canDropProduct ? handleProductDrop : undefined}
+          onUnlinkManualVariant={isManualVariant
+            ? variant => saveManualVariantParent(variant, null)
+            : undefined}
           listingType={listingType}
           relatedProducts={relatedProducts}
           allowAddKit={scope === 'container'}
@@ -2070,13 +2311,13 @@ export default function ContainerPage({
       {productToDelete && (
         <ConfirmDialog
           title="Apagar produto?"
-          message={productToDelete.parent_product_id
+          message={productToDelete.kit_quantity != null
             ? `O kit “${productToDelete.nome || productToDelete.sku}” será removido do catálogo.`
-            : `O produto “${productToDelete.nome || productToDelete.sku}”${products.some(item => String(item.parent_product_id) === String(productToDelete.id)) ? ' e seus kits' : ''} serão removidos do catálogo.`}
+            : `O produto “${productToDelete.nome || productToDelete.sku}”${products.some(item => String(item.parent_product_id) === String(productToDelete.id)) ? ' e seus itens vinculados' : ''} serão removidos do catálogo.`}
           busy={productDeleteBusy}
           onCancel={() => setProductToDelete(null)}
           onConfirm={deleteProduct}
-          confirmLabel={productToDelete.parent_product_id ? 'Apagar kit' : 'Apagar produto'}
+          confirmLabel={productToDelete.kit_quantity != null ? 'Apagar kit' : 'Apagar produto'}
         />
       )}
     </PageRoot>

@@ -1,9 +1,11 @@
-importScripts('variant-utils.js');
+importScripts('variant-utils.js', 'image-utils.js');
 
 const SUPABASE_ORIGIN = 'https://chthfkbrkcwgcsijwjix.supabase.co';
 const FUNCTION_PATH = '/functions/v1/generate-listing';
-const IMAGE_GENERATION_CONCURRENCY = 3;
+const IMAGE_GENERATION_CONCURRENCY = 2;
+const IMAGE_REQUEST_TIMEOUT_MS = 120_000;
 const VARIANT_UTILS = globalThis.ZemVariantUtils;
+const IMAGE_UTILS = globalThis.ZemImageUtils;
 
 function post(port, message) {
   try {
@@ -96,6 +98,10 @@ function validateProduct(product) {
     || !Array.isArray(product.images)
     || product.images.length < 1
     || product.images.length > 2
+    || (product.imageReferenceFingerprint !== undefined
+      && product.imageReferenceFingerprint !== null
+      && (typeof product.imageReferenceFingerprint !== 'string'
+        || !/^[a-f0-9]{64}$/i.test(product.imageReferenceFingerprint)))
     || (product.preferredCategoryPath !== undefined
       && (!Array.isArray(product.preferredCategoryPath)
         || product.preferredCategoryPath.length > 6
@@ -163,7 +169,7 @@ function validateProduct(product) {
     if (
       !family
       || typeof family !== 'object'
-      || family.type !== 'color'
+      || !['color', 'variant'].includes(family.type)
       || typeof family.baseSku !== 'string'
       || !family.baseSku.trim()
       || !Array.isArray(family.skus)
@@ -211,6 +217,7 @@ async function runGeneration(port, product, onListing) {
       description: product.description,
       price: Number(product.price),
       sku: product.sku || '',
+      imageReferenceFingerprint: product.imageReferenceFingerprint || null,
       images: imageUrls,
       skuFamily: product.skuFamily || null,
       relatedProducts: product.relatedProducts || [{
@@ -230,7 +237,7 @@ async function runGeneration(port, product, onListing) {
       || !Array.isArray(listing.imagePrompts)
       || listing.imagePrompts.length !== 9
       || !['simple', 'variants'].includes(listing.listingMode)
-      || !['none', 'color', 'quantity', 'color_quantity'].includes(listing.variationType)
+      || !['none', 'color', 'quantity', 'color_quantity', 'attributes'].includes(listing.variationType)
       || !Array.isArray(listing.variantProducts)
       || listing.variantProducts.some(candidate =>
         !candidate
@@ -258,6 +265,19 @@ async function runGeneration(port, product, onListing) {
       )
       || !Array.isArray(listing.variantLabels)
       || listing.variantLabels.some(label => typeof label !== 'string' || !label.trim())
+      || (listing.variantAttributes !== undefined
+        && (!Array.isArray(listing.variantAttributes)
+          || listing.variantAttributes.some(record =>
+            !record
+            || typeof record.sku !== 'string'
+            || !record.sku.trim()
+            || !Array.isArray(record.attributes)
+            || record.attributes.some(attribute =>
+              !attribute
+              || typeof attribute.name !== 'string'
+              || !attribute.name.trim()
+              || typeof attribute.value !== 'string'
+              || !attribute.value.trim()))))
       || (listing.variantColorOptions !== undefined
         && (!Array.isArray(listing.variantColorOptions)
           || listing.variantColorOptions.some(option =>
@@ -290,6 +310,17 @@ async function runGeneration(port, product, onListing) {
       listing.variantProducts,
       productData.relatedProducts,
     );
+    const variantImageJobs = listing.listingMode === 'variants'
+      ? IMAGE_UTILS.buildVariantImageJobs({
+        variationType: listing.variationType,
+        variantProducts,
+        variantLabels: listing.variantLabels,
+        variantColorOptions: listing.variantColorOptions || [],
+        variantAttributes: listing.variantAttributes || [],
+        relatedProducts: productData.relatedProducts,
+        productImages: imageUrls,
+      })
+      : [];
     onListing({
       config,
       product: productData,
@@ -300,7 +331,13 @@ async function runGeneration(port, product, onListing) {
         variationType: listing.variationType,
         variantProducts,
         variantLabels: listing.variantLabels,
+        variantAttributes: listing.variantAttributes || [],
         variantColorOptions: listing.variantColorOptions || [],
+        variantImageJobs: variantImageJobs.map(({ id, attributeName, optionLabel }) => ({
+          id,
+          attributeName,
+          optionLabel,
+        })),
         variantColorWarning: typeof listing.variantColorWarning === 'string'
           ? listing.variantColorWarning
           : '',
@@ -325,7 +362,13 @@ async function runGeneration(port, product, onListing) {
       variationType: listing.variationType,
       variantProducts,
       variantLabels: listing.variantLabels,
+      variantAttributes: listing.variantAttributes || [],
       variantColorOptions: listing.variantColorOptions || [],
+      variantImageJobs: variantImageJobs.map(({ id, attributeName, optionLabel }) => ({
+        id,
+        attributeName,
+        optionLabel,
+      })),
       variantColorWarning: typeof listing.variantColorWarning === 'string'
         ? listing.variantColorWarning
         : '',
@@ -335,76 +378,175 @@ async function runGeneration(port, product, onListing) {
       totalImages: listing.imagePrompts.length,
     });
 
-    let nextImageIndex = 0;
+    const listingImageTasks = listing.imagePrompts
+      .map((prompt, index) => ({ type: 'listing', index, prompt }));
+    const variantImageTasks = variantImageJobs
+      .map(job => ({ type: 'variant', job }));
     let activeRequests = 0;
     let completedImages = 0;
-    let generationError = null;
+    let imageGenerationCancelled = false;
+    const imageFailures = [];
     const imageControllers = new Set();
-    const generateImages = async () => {
-      while (!generationError) {
-        const index = nextImageIndex;
-        nextImageIndex += 1;
-        if (index >= listing.imagePrompts.length) return;
-
+    const processImageTask = async task => {
+      if (imageGenerationCancelled) return;
         const startedAt = Date.now();
-        activeRequests += 1;
-        post(port, { type: 'image-start', index });
-        post(port, {
-          type: 'status',
-          message: `Gerando imagens: ${completedImages} de ${listing.imagePrompts.length} concluídas; ${activeRequests} em andamento…`,
-        });
+        const taskController = new AbortController();
+        let taskTimedOut = false;
+        imageControllers.add(taskController);
+        const taskTimeout = setTimeout(() => {
+          taskTimedOut = true;
+          taskController.abort();
+        }, IMAGE_REQUEST_TIMEOUT_MS);
         try {
-          const controller = new AbortController();
-          imageControllers.add(controller);
-          let result;
-          try {
-            result = await invokeGenerator(config, {
-              action: 'image',
-              prompt: listing.imagePrompts[index],
-              images: imageUrls,
-            }, controller.signal);
-          } finally {
-            imageControllers.delete(controller);
-          }
-          if (typeof result.imageUrl !== 'string' || !result.imageUrl.trim()) {
-            throw new Error(`O Supabase não retornou o endereço da imagem ${index + 1}.`);
-          }
-          const durationMs = Date.now() - startedAt;
-          completedImages += 1;
-          post(port, { type: 'image', index, url: result.imageUrl, durationMs });
-          activeRequests -= 1;
-          post(port, {
-            type: 'status',
-            message: `Gerando imagens: ${completedImages} de ${listing.imagePrompts.length} concluídas; ${activeRequests} em andamento…`,
+          const result = await IMAGE_UTILS.withRetry(async attempt => {
+            activeRequests += 1;
+            if (task.type === 'listing') {
+              post(port, { type: 'image-start', index: task.index, attempt });
+            } else {
+              post(port, {
+                type: 'variant-image-start',
+                jobId: task.job.id,
+                attributeName: task.job.attributeName,
+                optionLabel: task.job.optionLabel,
+                attempt,
+              });
+            }
+            post(port, {
+              type: 'status',
+              message: task.type === 'listing'
+                ? (attempt === 1
+                  ? `Gerando imagens: ${completedImages} de ${listing.imagePrompts.length} concluídas; ${activeRequests} em andamento…`
+                  : `Reiniciando imagem ${task.index + 1} após falha (${attempt}/2)…`)
+                : (attempt === 1
+                  ? `Criando imagem da variação ${task.job.optionLabel}…`
+                  : `Reiniciando imagem da variação ${task.job.optionLabel} (${attempt}/2)…`),
+            });
+            const controller = new AbortController();
+            const abortForTask = () => controller.abort();
+            if (taskController.signal.aborted) abortForTask();
+            else taskController.signal.addEventListener('abort', abortForTask, { once: true });
+            imageControllers.add(controller);
+            try {
+              const taskPrompt = task.type === 'listing' ? task.prompt : task.job.prompt;
+              const prompt = attempt === 1
+                ? taskPrompt
+                : `${taskPrompt}\n\nRetry as a neutral e-commerce studio image. Follow the requested variant exactly and preserve every unrequested product detail.`;
+              const cacheIdentity = IMAGE_UTILS.buildImageCacheIdentity(
+                productData.skuFamily?.baseSku || productData.sku,
+                task.type === 'listing'
+                  ? `listing-${task.index + 1}`
+                  : `variant-${task.job.id}`,
+                task.type === 'listing' ? productData.imageReferenceFingerprint : null,
+              );
+              const imageResult = await IMAGE_UTILS.withTimeout(
+                signal => invokeGenerator(config, {
+                  action: 'image',
+                  prompt,
+                  images: task.type === 'listing' ? imageUrls : task.job.images,
+                  cacheIdentity,
+                }, signal),
+                IMAGE_REQUEST_TIMEOUT_MS,
+                'A geração da imagem excedeu o limite de 2 minutos.',
+                controller.signal,
+              );
+              if (typeof imageResult.imageUrl !== 'string' || !imageResult.imageUrl.trim()) {
+                throw new Error(task.type === 'listing'
+                  ? `O Supabase não retornou o endereço da imagem ${task.index + 1}.`
+                  : `O Supabase não retornou a imagem da variação ${task.job.optionLabel}.`);
+              }
+              return imageResult;
+            } finally {
+              imageControllers.delete(controller);
+              taskController.signal.removeEventListener('abort', abortForTask);
+              activeRequests -= 1;
+            }
+          }, (error, nextAttempt) => {
+            if (imageGenerationCancelled) return;
+            post(port, {
+              type: 'status',
+              message: task.type === 'listing'
+                ? `A imagem ${task.index + 1} falhou; reiniciando com uma composição segura (${nextAttempt}/2)… ${error.message || ''}`
+                : `A imagem da variação ${task.job.optionLabel} falhou; reiniciando (${nextAttempt}/2)… ${error.message || ''}`,
+            });
           });
+          const durationMs = Date.now() - startedAt;
+          if (task.type === 'listing') {
+            completedImages += 1;
+            post(port, {
+              type: 'image',
+              index: task.index,
+              url: result.imageUrl,
+              durationMs,
+              cacheHit: result.cacheHit === true,
+              cacheWarning: typeof result.cacheWarning === 'string' ? result.cacheWarning : '',
+            });
+            post(port, {
+              type: 'status',
+              message: `Gerando imagens: ${completedImages} de ${listing.imagePrompts.length} concluídas; ${activeRequests} em andamento…`,
+            });
+          } else {
+            post(port, {
+              type: 'variant-image',
+              jobId: task.job.id,
+              attributeName: task.job.attributeName,
+              optionLabel: task.job.optionLabel,
+              url: result.imageUrl,
+              durationMs,
+              cacheHit: result.cacheHit === true,
+              cacheWarning: typeof result.cacheWarning === 'string' ? result.cacheWarning : '',
+            });
+          }
         } catch (error) {
+          if (imageGenerationCancelled) return;
           const durationMs = Date.now() - startedAt;
-          activeRequests -= 1;
-          post(port, {
-            type: 'image-error',
-            index,
-            durationMs,
-            message: error.message || `A geração da imagem ${index + 1} falhou.`,
-          });
-          if (!generationError) generationError = error;
-          return;
+          const errorMessage = taskTimedOut
+            ? 'A geração da imagem excedeu o limite total de 2 minutos.'
+            : error.message || 'Falha ao gerar a imagem.';
+          if (task.type === 'listing') {
+            post(port, {
+              type: 'image-error',
+              index: task.index,
+              durationMs,
+              message: errorMessage || `A geração da imagem ${task.index + 1} falhou.`,
+            });
+            imageFailures.push({ index: task.index, message: errorMessage });
+          } else {
+            post(port, {
+              type: 'variant-image-error',
+              jobId: task.job.id,
+              attributeName: task.job.attributeName,
+              optionLabel: task.job.optionLabel,
+              durationMs,
+              message: errorMessage,
+            });
+          }
+        } finally {
+          clearTimeout(taskTimeout);
+          imageControllers.delete(taskController);
         }
-      }
     };
 
-    const imageGenerationTask = Promise.all(
-      Array.from(
-        { length: Math.min(IMAGE_GENERATION_CONCURRENCY, listing.imagePrompts.length) },
-        () => generateImages(),
-      ),
-    ).then(() => {
-      if (generationError) throw generationError;
+    const imageGenerationTask = IMAGE_UTILS.runImageTaskQueues({
+      listingTasks: listingImageTasks,
+      variantTasks: variantImageTasks,
+      concurrency: IMAGE_GENERATION_CONCURRENCY,
+      processTask: processImageTask,
+      shouldStop: () => imageGenerationCancelled,
+    }).then(() => {
+      if (imageFailures.length) {
+        const failedIndexes = imageFailures.map(failure => failure.index + 1).join(', ');
+        const failureReason = imageFailures[0]?.message;
+        throw new Error(
+          `${imageFailures.length} imagem(ns) falharam após uma tentativa de reinicialização: ${failedIndexes}.${failureReason ? ` Motivo: ${failureReason}` : ''}`,
+        );
+      }
     });
     imageGenerationTask.catch(() => {});
 
     try {
       await categorySelection;
     } catch (error) {
+      imageGenerationCancelled = true;
       imageControllers.forEach(controller => controller.abort());
       await imageGenerationTask.catch(() => {});
       throw error;
@@ -429,7 +571,6 @@ async function runGeneration(port, product, onListing) {
       });
     }
     await imageGenerationTask;
-    if (generationError) throw generationError;
     post(port, { type: 'complete' });
   } catch (error) {
     post(port, { type: 'error', message: error.message || 'Não foi possível gerar o anúncio.' });

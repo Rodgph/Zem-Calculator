@@ -33,9 +33,9 @@ export async function compressImage(file) {
   }
 }
 
-export async function uploadImage(file) {
+export async function uploadImage(file, requestedPath = '') {
   const blob = await compressImage(file);
-  const path = `${crypto.randomUUID()}.jpg`;
+  const path = requestedPath || `${crypto.randomUUID()}.jpg`;
   const { error } = await supabase.storage
     .from(IMAGE_BUCKET)
     .upload(path, blob, { contentType: 'image/jpeg' });
@@ -57,6 +57,25 @@ export async function uploadReferenceCrop(blob) {
     .upload(path, blob, { contentType: blob.type });
   if (error) throw new Error(`Erro ao enviar o recorte da imagem: ${error.message}`);
   return { path, url: publicImageUrl(path) };
+}
+
+export async function fingerprintReferenceImages(blobs) {
+  if (!Array.isArray(blobs) || !blobs.length || blobs.some(blob => !(blob instanceof Blob))) {
+    throw new Error('As imagens de referência para cache são inválidas.');
+  }
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('O navegador não oferece suporte à identificação segura das imagens.');
+  }
+
+  const hashes = await Promise.all(blobs.map(async blob => {
+    const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  }));
+  const fingerprint = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(hashes.join(':')),
+  );
+  return Array.from(new Uint8Array(fingerprint), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export async function removeImages(paths) {

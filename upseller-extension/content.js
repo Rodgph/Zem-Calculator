@@ -7,7 +7,6 @@
   const PURCHASE_LIMIT_FIELD_SELECTOR = '#sales > div.ant-card-body > div > div > form > div.ant-row.ant-form-item.ant-form-item-with-help > div.ant-col.ant-col-20.ant-form-item-control-wrapper > div > span > div > div.ant-input-number-input-wrap > input';
   const PROMOTION_QUANTITY_FIELD_SELECTOR = '#sales > div.ant-card-body > div > div > form > div:nth-child(2) > div.ant-col.ant-col-20.ant-form-item-control-wrapper > div > span > div > div.ant-input-number-input-wrap > input';
   const LISTING_TYPE_CONTAINER_SELECTOR = '#sales > div.ant-card-body > div > form.my_form_model.mb_20.ant-form.ant-form-horizontal > div > div.ant-col.ant-col-15.ant-form-item-control-wrapper > div > span > div > div';
-  const COLOR_VARIATION_TRIGGER_SELECTOR = '#sales > div.ant-card-body > div > div > form > div > div.ant-col.ant-col-20.ant-form-item-control-wrapper > div > span > div > div > div:nth-child(2) > button';
   const SIMPLE_LISTING_RADIO_SELECTOR = `${LISTING_TYPE_CONTAINER_SELECTOR} > label:nth-child(1) > span.ant-radio > input`;
   const VARIANT_LISTING_RADIO_SELECTOR = `${LISTING_TYPE_CONTAINER_SELECTOR} > label:nth-child(2) > span.ant-radio > input`;
   const CHECKED_LISTING_RADIO_SELECTOR = `${LISTING_TYPE_CONTAINER_SELECTOR} > label.ant-radio-wrapper-checked > span.ant-radio.ant-radio-checked > input`;
@@ -230,14 +229,95 @@
     return /a partir de web/i.test(label);
   }
 
-  function findImageLinkMenuItem() {
-    const menuItem = Array.from(document.querySelectorAll('li, [role="menuitem"]'))
-      .find(element => isVisible(element) && isImageLinkMenuItem(element));
-    if (menuItem) return menuItem;
+  function getMenuItemDistanceFromTrigger(menuItem, trigger) {
+    const triggerBounds = trigger.getBoundingClientRect();
+    const menuRoot = menuItem.closest('[role="menu"], .ant-dropdown, .ant-dropdown-menu, ul')
+      || menuItem;
+    const menuBounds = menuRoot.getBoundingClientRect();
+    const horizontalGap = Math.max(
+      0,
+      menuBounds.left - triggerBounds.right,
+      triggerBounds.left - menuBounds.right,
+    );
+    const verticalGap = Math.max(
+      0,
+      menuBounds.top - triggerBounds.bottom,
+      triggerBounds.top - menuBounds.bottom,
+    );
+    return horizontalGap + verticalGap;
+  }
 
-    return Array.from(document.querySelectorAll(
-      'body > div > div > div > ul > li:nth-child(2)',
-    )).find(isVisible) || null;
+  function findNearestMenuItem(items, trigger) {
+    if (!items.length) return null;
+    if (!trigger || items.length === 1) return items[0];
+    return items.reduce((nearest, item) =>
+      getMenuItemDistanceFromTrigger(item, trigger)
+        < getMenuItemDistanceFromTrigger(nearest, trigger)
+        ? item
+        : nearest,
+    );
+  }
+
+  function findImageLinkMenuItem(trigger = null) {
+    const matchingItems = Array.from(document.querySelectorAll('li, [role="menuitem"]'))
+      .filter(element => isVisible(element) && isImageLinkMenuItem(element));
+    if (matchingItems.length) return findNearestMenuItem(matchingItems, trigger);
+
+    const fallbackItems = Array.from(document.querySelectorAll('body > div > div > div > ul'))
+      .filter(isVisible)
+      .map(menu => Array.from(menu.children)[1])
+      .filter(element => element && isVisible(element));
+    return findNearestMenuItem(fallbackItems, trigger);
+  }
+
+  async function closeImageLinkDialog(dialog) {
+    const closeButton = dialog.container.querySelector(
+      '.ant-modal-close, [aria-label="Close"], [aria-label="Fechar"]',
+    );
+    if (!closeButton) {
+      throw new Error('Não encontrei como fechar o diálogo anterior de imagem com segurança.');
+    }
+    closeButton.click();
+    await waitForElement(
+      () => findImageLinkDialog() ? null : true,
+      'O diálogo anterior de imagem não fechou no UpSeller.',
+      IMAGE_LINK_WAIT_TIMEOUT_MS,
+    );
+  }
+
+  async function openImageLinkDialogFromTrigger(trigger) {
+    const existingDialog = findImageLinkDialog();
+    if (existingDialog) await closeImageLinkDialog(existingDialog);
+
+    const hoverTarget = trigger.closest('.ant-dropdown-trigger, [aria-haspopup="menu"]') || trigger;
+    hoverTarget.dispatchEvent(new MouseEvent('mouseover', {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+    }));
+    hoverTarget.dispatchEvent(new MouseEvent('mouseenter', {
+      bubbles: false,
+      cancelable: false,
+      view: window,
+    }));
+    let menuItem = await waitForOptionalElement(
+      () => findImageLinkMenuItem(trigger),
+      800,
+    );
+    if (!menuItem) {
+      trigger.click();
+      menuItem = await waitForElement(
+        () => findImageLinkMenuItem(trigger),
+        'O menu da imagem da variante não abriu no UpSeller.',
+        IMAGE_LINK_WAIT_TIMEOUT_MS,
+      );
+    }
+    menuItem.click();
+    return waitForElement(
+      findImageLinkDialog,
+      'O campo de links da imagem da variante não abriu no UpSeller.',
+      IMAGE_LINK_WAIT_TIMEOUT_MS,
+    );
   }
 
   function findImageLinkDialog() {
@@ -352,6 +432,27 @@
   }
 
   async function addGeneratedImageByLink(url) {
+    const dialog = await openImageLinkDialog();
+    return submitImageLink(url, dialog);
+  }
+
+  async function addGeneratedVariantImageByLink(job, url) {
+    const card = findVariantAttributeCard(job.attributeName);
+    if (!card) throw new Error(`Não encontrei o atributo ${job.attributeName} no UpSeller.`);
+    const previousImageCount = card.querySelectorAll('img').length;
+    const trigger = await waitForElement(
+      () => findVariantImageUploadTrigger(job),
+      `Não encontrei o espaço da imagem para a variante ${job.optionLabel}.`,
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+    const dialog = await openImageLinkDialogFromTrigger(trigger);
+    await submitImageLink(url, dialog, false, () => {
+      const currentCard = findVariantAttributeCard(job.attributeName);
+      return Boolean(currentCard && currentCard.querySelectorAll('img').length > previousImageCount);
+    });
+  }
+
+  async function submitImageLink(url, dialog, trackListingImageCount = true, confirmAdded = null) {
     if (typeof url !== 'string' || !url.trim()) {
       throw new Error('O link da imagem gerada está vazio.');
     }
@@ -366,8 +467,7 @@
       throw new Error('O link da imagem precisa usar HTTPS para ser adicionado ao UpSeller.');
     }
 
-    const dialog = await openImageLinkDialog();
-    const previousImageCount = getAddedImageCount();
+    const previousImageCount = trackListingImageCount ? getAddedImageCount() : null;
     if (dialog.textarea.disabled || dialog.textarea.readOnly) {
       throw new Error('O campo de links de imagem está bloqueado no UpSeller.');
     }
@@ -383,8 +483,9 @@
     await waitForElement(
       () => {
         if (!dialog.container.isConnected || !isVisible(dialog.container)) return true;
+        if (typeof confirmAdded === 'function' && confirmAdded()) return true;
         const currentImageCount = getAddedImageCount();
-        if (previousImageCount !== null && currentImageCount !== null) {
+        if (trackListingImageCount && previousImageCount !== null && currentImageCount !== null) {
           return currentImageCount > previousImageCount ? true : null;
         }
         return dialog.textarea.value.trim() === '' ? true : null;
@@ -867,14 +968,8 @@
     ['purple', 'Roxo'],
   ]);
 
-  function getVariantAttributeAliases(attributeName) {
-    return attributeName === 'Cor'
-      ? ['cor', 'color', 'colour']
-      : ['quantidade', 'quantity'];
-  }
-
   function findVariantAttributeCard(attributeName) {
-    const aliases = getVariantAttributeAliases(attributeName);
+    const aliases = VARIANT_UTILS.getUpSellerAttributeAliases(attributeName);
     return Array.from(document.querySelectorAll('#sales .my_card.variants_attr_card')).find(card => {
       const title = card.querySelector('.ant-card-head-title, .variants_attr_title, .variant_attr_title');
       const titleText = normalizeColorLabel(title?.textContent);
@@ -912,42 +1007,92 @@
     return null;
   }
 
+  function findVariantImageUploadTrigger(job) {
+    const card = findVariantAttributeCard(job.attributeName);
+    if (!card) return null;
+    const optionLabel = normalizeColorLabel(job.optionLabel);
+    const optionItem = Array.from(
+      card.querySelectorAll('.images_box .page_edit_img_container li'),
+    ).find(item => {
+      const caption = item.querySelector('p[title], p.text');
+      return normalizeColorLabel(caption?.getAttribute('title') || caption?.textContent)
+        === optionLabel;
+    });
+    const optionTrigger = optionItem?.querySelector(
+      '.page_edit_img_item.ant-dropdown-trigger, .page_edit_img_item, .ant-dropdown-trigger',
+    );
+    if (optionTrigger && isVisible(optionTrigger) && !optionTrigger.disabled) return optionTrigger;
+
+    const heading = Array.from(card.querySelectorAll('span, div, strong, label'))
+      .find(element =>
+        !element.children.length
+        && normalizeColorLabel(element.textContent) === 'imagens de variantes',
+      );
+    if (!heading) return null;
+
+    const captions = Array.from(card.querySelectorAll('span, div, strong, label, p'))
+      .filter(element =>
+        isVisible(element)
+        && !element.children.length
+        && normalizeColorLabel(element.textContent) === optionLabel
+        && Boolean(heading.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING),
+      );
+    const triggerSelector = [
+      '.ant-dropdown-trigger',
+      '[aria-haspopup="menu"]',
+      '.ant-upload-select',
+      '.ant-upload',
+      'button',
+      '[role="button"]',
+    ].join(', ');
+
+    for (const caption of captions) {
+      const captionBounds = caption.getBoundingClientRect();
+      if (!captionBounds.width || !captionBounds.height) continue;
+      const targetCenter = captionBounds.left + captionBounds.width / 2;
+      const triggers = Array.from(card.querySelectorAll(triggerSelector))
+        .filter(trigger =>
+          isVisible(trigger)
+          && !trigger.disabled
+          && Boolean(heading.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING),
+        )
+        .map(trigger => {
+          const bounds = trigger.getBoundingClientRect();
+          const center = bounds.left + bounds.width / 2;
+          const verticalDistance = Math.abs(bounds.bottom - captionBounds.top);
+          const priority = trigger.matches('.ant-dropdown-trigger, [aria-haspopup="menu"]') ? 0 : 1;
+          return {
+            trigger,
+            score: Math.abs(center - targetCenter) + verticalDistance,
+            priority,
+          };
+        })
+        .filter(candidate => candidate.score < 240)
+        .sort((left, right) => left.score - right.score || left.priority - right.priority);
+      if (triggers.length) return triggers[0].trigger;
+    }
+    return null;
+  }
+
   async function ensureVariantAttributeCard(attributeName) {
-    const aliases = getVariantAttributeAliases(attributeName);
     const findCard = () => findVariantAttributeCard(attributeName);
-    let card = findCard();
+    const card = findCard();
     if (card) return card;
 
-    const addVariantButton = document.querySelector(COLOR_VARIATION_TRIGGER_SELECTOR);
-    if (!addVariantButton || !isVisible(addVariantButton) || addVariantButton.disabled) {
-      throw new Error(`Não encontrei o botão para adicionar o atributo ${attributeName} no UpSeller.`);
-    }
-    addVariantButton.click();
-
-    const attributeChoice = await waitForElement(
-      () => {
-        const existingCard = findCard();
-        if (existingCard) return { card: existingCard };
-        const choices = Array.from(document.querySelectorAll(
-          '.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option, .ant-dropdown-menu-item, [role="option"], [role="menuitem"]',
-        ));
-        const choice = choices.find(option =>
-          isVisible(option) && aliases.includes(normalizeColorLabel(option.textContent)),
-        );
-        return choice ? { choice } : null;
-      },
-      `O UpSeller não apresentou o atributo de variação “${attributeName}”.`,
+    const sales = document.querySelector('#sales');
+    if (!sales) throw new Error('Não encontrei a seção de vendas do formulário do UpSeller.');
+    const addAttributeButton = await waitForElement(
+      () => findVariantFormButton('Adicionar Variante', sales),
+      `Não encontrei o botão para adicionar o atributo ${attributeName} no UpSeller.`,
       FIELD_WAIT_TIMEOUT_MS,
     );
-    if (attributeChoice.card) return attributeChoice.card;
-
-    attributeChoice.choice.click();
-    card = await waitForElement(
+    addAttributeButton.click();
+    await saveVariantFormValue(attributeName, `o atributo ${attributeName}`);
+    return waitForElement(
       findCard,
-      `O atributo “${attributeName}” não foi adicionado no UpSeller.`,
+      `O UpSeller não adicionou o atributo ${attributeName}.`,
       FIELD_WAIT_TIMEOUT_MS,
     );
-    return card;
   }
 
   async function addCustomVariantOption(card, optionName, attributeName) {
@@ -984,7 +1129,6 @@
   async function configureColorVariants(
     variantProducts,
     variantColorOptions,
-    variantLabels,
     setStatus,
     variantColorWarning,
   ) {
@@ -1006,10 +1150,7 @@
       colorBySku.set(normalizeColorLabel(option.sku), option.color.trim());
     });
 
-    const explicitColors = colorBySku.size === 0
-      ? (variantLabels || []).filter(label => typeof label === 'string' && label.trim())
-      : [];
-    const uniqueColors = [...new Set([...colorBySku.values(), ...explicitColors])];
+    const uniqueColors = [...new Set(colorBySku.values())];
     if (!uniqueColors.length) {
       return variantColorWarning
         ? `O atributo Cor está pronto, mas revise as cores manualmente. ${variantColorWarning}`
@@ -1175,7 +1316,9 @@
     };
     const colorColumn = findColumn(/^cor(?:\s|$)/);
     const skuColumn = findColumn(/^sku(?:\s|$)/i);
-    const priceColumn = findColumn(/^(?:preco normal|regular price|preco de venda|price)(?:\s|$)/);
+    const priceColumn = findColumn(/^(?:preco(?:\s*\(|\s|$)|regular price|preco de venda|price(?:\s|$))/);
+    const discountColumn = findColumn(/^preco\s+com\s+desconto(?:\s*\(|\s|$)/);
+    const stockColumn = findColumn(/^quantidade(?:\s|\*|$)/);
     if (skuColumn.index < 0) return [];
 
     return Array.from(table.querySelectorAll('.vxe-table--body-wrapper tbody tr'))
@@ -1191,15 +1334,19 @@
           return fallbackClass ? row.querySelector(`td.${fallbackClass}`) : null;
         };
         const variantOptionCell = getCell(colorColumn, 'col_9') || cells[0] || null;
-        const skuCell = (skuColumn.className && row.querySelector(`td.${skuColumn.className}`))
+        const skuField = row.querySelector('textarea.sku_input, input.sku_input')
+          || (skuColumn.className && row.querySelector(`td.${skuColumn.className} input, td.${skuColumn.className} textarea`))
+          || cells[skuColumn.index]?.querySelector('input, textarea');
+        const skuCell = skuField?.closest('td')
+          || (skuColumn.className && row.querySelector(`td.${skuColumn.className}`))
           || cells[skuColumn.index];
-        const priceCell = getCell(priceColumn, 'col_11');
-        const discountCell = row.querySelector('td.col_13');
-        const stockCell = row.querySelector('td.col_14');
-        const skuField = skuCell?.querySelector('input, textarea');
+        const priceCell = getCell(priceColumn)
+          || skuCell?.nextElementSibling;
+        const discountCell = getCell(discountColumn);
+        const stockCell = getCell(stockColumn);
         const priceField = priceCell?.querySelector('input');
         const discountField = discountCell?.querySelector('input');
-        const stockField = stockCell?.querySelector('input');
+        const stockField = stockCell?.querySelector('input:not([type="checkbox"])');
         const colorText = [
           variantOptionCell?.textContent || '',
           ...Array.from(variantOptionCell?.querySelectorAll('[title], [alt]') || [])
@@ -1209,6 +1356,7 @@
           row,
           color: normalizeColorLabel(colorText),
           quantity: colorText,
+          optionText: cells.map(cell => cell.textContent || '').join(' '),
           skuField: skuField && isVisible(skuField) ? skuField : null,
           priceField: priceField && isVisible(priceField) ? priceField : null,
           discountField: discountField && isVisible(discountField) ? discountField : null,
@@ -1227,9 +1375,10 @@
   }
 
   async function ensureVariantGtinUnavailable() {
-    const label = Array.from(document.querySelectorAll(
-      '#sales .variation_list .vxe-table--header-wrapper th.col_16 label',
+    const header = Array.from(document.querySelectorAll(
+      '#sales .variation_list_body .vxe-table--header-wrapper th',
     )).find(item => normalizeColorLabel(item.textContent).includes('nao tenho agora'));
+    const label = header?.querySelector('label');
     const checkbox = label?.querySelector('input[type="checkbox"]');
     if (!label || !checkbox || checkbox.disabled) {
       throw new Error('Não encontrei a opção “Não tenho agora” para o GTIN das variantes.');
@@ -1238,6 +1387,29 @@
     await waitForElement(
       () => checkbox.checked ? true : null,
       'O UpSeller não confirmou “Não tenho agora” para o GTIN das variantes.',
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+  }
+
+  async function ensureSimpleGtinUnavailable() {
+    const option = await waitForElement(() => {
+      const sales = document.querySelector('#sales');
+      if (!sales) return null;
+      const label = Array.from(sales.querySelectorAll('label'))
+        .find(candidate => normalizeColorLabel(candidate.textContent).includes('nao tenho agora'));
+      const checkbox = label?.querySelector('input[type="checkbox"]')
+        || (label?.htmlFor ? document.getElementById(label.htmlFor) : null);
+      return label && checkbox instanceof HTMLInputElement
+        ? { label, checkbox }
+        : null;
+    }, 'Não encontrei a opção “Não tenho agora” para o GTIN do anúncio simples.', FIELD_WAIT_TIMEOUT_MS);
+    if (option.checkbox.disabled) {
+      throw new Error('A opção “Não tenho agora” do GTIN está bloqueada no UpSeller.');
+    }
+    if (!option.checkbox.checked) option.label.click();
+    await waitForElement(
+      () => option.checkbox.checked ? true : null,
+      'O UpSeller não confirmou “Não tenho agora” para o GTIN do anúncio simples.',
       FIELD_WAIT_TIMEOUT_MS,
     );
   }
@@ -1259,7 +1431,10 @@
       : null;
   }
 
-  function getVariantRowKey(row, variationType, colorLabels) {
+  function getVariantRowKey(row, variationType, colorLabels, attributeGroups = []) {
+    if (variationType === 'attributes') {
+      return VARIANT_UTILS.getVariantAttributeCombinationKey(row.optionText, attributeGroups);
+    }
     const color = ['color', 'color_quantity'].includes(variationType)
       ? resolveVariantRowColor(row.color, colorLabels)
       : '';
@@ -1284,12 +1459,200 @@
       && Math.round(currentPrice * 100) === Math.round(expectedPrice * 100);
   }
 
-  async function fillVariantSkusAndPrices(variantProducts, variantColorOptions, variationType) {
-    const variantMap = VARIANT_UTILS.buildVariantMap(
+  function normalizeVariantFormText(value) {
+    return String(value || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[+＋]\s*/, '')
+      .toLocaleLowerCase('pt-BR');
+  }
+
+  function findVariantFormButton(label, scope = document) {
+    const expectedLabel = normalizeVariantFormText(label);
+    return Array.from(scope.querySelectorAll('button')).find(button =>
+      isVisible(button)
+      && !button.disabled
+      && normalizeVariantFormText(button.textContent) === expectedLabel,
+    ) || null;
+  }
+
+  function getVariantAttributeCards() {
+    const sales = document.querySelector('#sales');
+    return Array.from(sales?.querySelectorAll('.variants_attr_card') || [])
+      .filter(isVisible);
+  }
+
+  function findVariantAttributeCardByName(name) {
+    const expectedName = normalizeVariantFormText(name);
+    return getVariantAttributeCards().find(card =>
+      [
+        card.querySelector('.ant-card-head-title, .variants_attr_title, .variant_attr_title')?.textContent,
+        ...Array.from(card.querySelectorAll('div, span, strong, label'))
+          .flatMap(element => Array.from(element.childNodes)
+            .filter(node => node.nodeType === Node.TEXT_NODE)
+            .map(node => node.textContent)),
+        card.querySelector('.ant-card-body')?.firstElementChild?.textContent,
+      ].some(text => normalizeVariantFormText(text) === expectedName),
+    ) || null;
+  }
+
+  function findVariantFormPopoverInput() {
+    return Array.from(document.querySelectorAll('.ant-popover input.ant-input'))
+      .find(input => isVisible(input) && /^eg\s*:/i.test(input.placeholder || '')) || null;
+  }
+
+  async function saveVariantFormValue(value, label) {
+    if (value.length > 30) {
+      throw new Error(`O nome “${value}” excede o limite de 30 caracteres do UpSeller.`);
+    }
+
+    const input = await waitForElement(
+      findVariantFormPopoverInput,
+      `O campo para preencher ${label} não apareceu no UpSeller.`,
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+    if (input.disabled || input.readOnly) {
+      throw new Error(`O campo para preencher ${label} está bloqueado no UpSeller.`);
+    }
+    const popover = input.closest('.ant-popover');
+    if (!popover) {
+      throw new Error(`Não encontrei o formulário aberto para salvar ${label}.`);
+    }
+
+    setNativeValue(input, value);
+    await waitForElement(
+      () => input.value.trim() === value ? true : null,
+      `O UpSeller não confirmou o valor de ${label}.`,
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+    const saveButton = await waitForElement(
+      () => findVariantFormButton('Salvar', popover),
+      `Não encontrei o botão para salvar ${label}.`,
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+    saveButton.click();
+    await waitForElement(
+      () => !popover.isConnected || !isVisible(popover) ? true : null,
+      `O UpSeller não confirmou o salvamento de ${label}.`,
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+  }
+
+  async function createVariantAttributes(variantAttributes) {
+    const groups = VARIANT_UTILS.buildVariantAttributeGroups(variantAttributes);
+    if (!groups.length) {
+      throw new Error('A IA não identificou atributos com opções distintas suficientes para criar variantes.');
+    }
+    if (groups.length > 2) {
+      throw new Error(`O UpSeller permite no máximo dois atributos de variação neste fluxo; foram identificados ${groups.length}.`);
+    }
+
+    const sales = document.querySelector('#sales');
+    if (!sales) {
+      throw new Error('Não encontrei a seção de vendas do formulário do UpSeller.');
+    }
+    const initialAttributeCardCount = getVariantAttributeCards().length;
+
+    for (const [groupIndex, group] of groups.entries()) {
+      if (group.name.length > 30) {
+        throw new Error(`O nome do atributo “${group.name}” excede o limite de 30 caracteres do UpSeller.`);
+      }
+
+      const getAttributeCard = () => findVariantAttributeCardByName(group.name);
+      if (!getAttributeCard()) {
+        if (initialAttributeCardCount > groupIndex) {
+          throw new Error(`Já existe um atributo no UpSeller que não corresponde a “${group.name}”; não vou criar uma duplicata.`);
+        }
+
+        const cardIndex = getVariantAttributeCards().length;
+        const addAttributeButton = await waitForElement(
+          () => findVariantFormButton('Adicionar Variante', sales),
+          'Não encontrei o botão Adicionar Variante no UpSeller.',
+          FIELD_WAIT_TIMEOUT_MS,
+        );
+        addAttributeButton.click();
+        await saveVariantFormValue(group.name, `o atributo ${group.name}`);
+        await waitForElement(
+          () => getVariantAttributeCards()[cardIndex] || null,
+          `O UpSeller não criou o atributo ${group.name}.`,
+          FIELD_WAIT_TIMEOUT_MS,
+        );
+      }
+
+      for (const option of group.options) {
+        let attributeCard = getAttributeCard();
+        let variantOption = findVariantOption(attributeCard, option);
+        if (!variantOption) {
+          const addOptionButton = await waitForElement(
+            () => {
+              const card = getAttributeCard();
+              return card ? findVariantFormButton('Adicionar Opções', card) : null;
+            },
+            `Não encontrei Adicionar Opções para o atributo ${group.name}.`,
+            FIELD_WAIT_TIMEOUT_MS,
+          );
+          addOptionButton.click();
+          await saveVariantFormValue(option, `a opção ${option} do atributo ${group.name}`);
+          await waitForElement(
+            () => {
+              const card = getAttributeCard();
+              return card && findVariantOption(card, option) ? true : null;
+            },
+            `O UpSeller não confirmou a opção ${option} do atributo ${group.name}.`,
+            FIELD_WAIT_TIMEOUT_MS,
+          );
+          attributeCard = getAttributeCard();
+          variantOption = findVariantOption(attributeCard, option);
+        }
+        if (!variantOption) {
+          throw new Error(`Não encontrei a opção ${option} para selecionar no atributo ${group.name}.`);
+        }
+        if (!variantOption.checkbox.checked) {
+          variantOption.label.click();
+          await waitForElement(
+            () => {
+              const card = getAttributeCard();
+              const currentOption = card && findVariantOption(card, option);
+              return currentOption?.checkbox.checked ? true : null;
+            },
+            `O UpSeller não confirmou a seleção de ${option} no atributo ${group.name}.`,
+            FIELD_WAIT_TIMEOUT_MS,
+          );
+        }
+      }
+    }
+
+    await waitForElement(
+      () => {
+        if (!isVariantTableReady()) return null;
+        const rows = getVariantRows();
+        return rows.length ? rows : null;
+      },
+      'Os atributos foram salvos, mas o UpSeller não gerou as linhas de variação.',
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+
+    return groups;
+  }
+
+  async function fillVariantSkusAndPrices(
+    variantProducts,
+    variantColorOptions,
+    variationType,
+    variantAttributes = [],
+  ) {
+    const attributeMap = variationType === 'attributes'
+      ? VARIANT_UTILS.buildVariantAttributeMap(variantProducts, variantAttributes)
+      : null;
+    if (variationType === 'attributes' && (!attributeMap.groups.length || attributeMap.groups.length > 2)) {
+      throw new Error('Não foi possível mapear as combinações dos atributos para preencher SKUs e preços.');
+    }
+    const variantMap = attributeMap?.variants || VARIANT_UTILS.buildVariantMap(
       variantProducts,
       variantColorOptions,
       variationType,
     );
+    const attributeGroups = attributeMap?.groups || [];
     const colorLabels = [...new Set((variantColorOptions || [])
       .filter(option => option?.confidence >= 0.75 && typeof option.color === 'string')
       .map(option => VARIANT_UTILS.canonicalColor(option.color)))];
@@ -1301,7 +1664,6 @@
     if (!rows) {
       return 'Não encontrei as linhas de SKU das variantes no UpSeller; revise os SKUs e preços manualmente.';
     }
-    await ensureVariantGtinUnavailable();
     await waitForElement(
       () => {
         if (!isVariantTableReady()) return null;
@@ -1325,34 +1687,16 @@
     let missingDiscountPrices = 0;
     let missingFields = 0;
     for (const row of rows) {
-      const key = getVariantRowKey(row, variationType, colorLabels);
-      const occurrence = key === null ? 0 : (occurrencesByKey.get(key) || 0);
-      if (key !== null) occurrencesByKey.set(key, occurrence + 1);
+      const rowKey = getVariantRowKey(row, variationType, colorLabels, attributeGroups);
+      const occurrence = rowKey === null ? 0 : (occurrencesByKey.get(rowKey) || 0);
+      if (rowKey !== null) occurrencesByKey.set(rowKey, occurrence + 1);
       const findCurrentRow = () => {
         const matchingRows = getVariantRows().filter(current =>
-          getVariantRowKey(current, variationType, colorLabels) === key,
+          getVariantRowKey(current, variationType, colorLabels, attributeGroups) === rowKey,
         );
         return matchingRows[occurrence] || null;
       };
       let currentRow = findCurrentRow();
-      if (currentRow?.stockField && !currentRow.stockField.disabled && !currentRow.stockField.readOnly) {
-        if (currentRow.stockField.value !== '0') {
-          currentRow.stockField.focus();
-          setNativeValue(currentRow.stockField, '0');
-          currentRow.stockField.dispatchEvent(new Event('blur', { bubbles: true }));
-        }
-        await waitForElement(
-          () => {
-            const updatedRow = findCurrentRow();
-            return updatedRow?.stockField?.value === '0' ? true : null;
-          },
-          'O UpSeller não confirmou estoque zero para uma variante.',
-          FIELD_WAIT_TIMEOUT_MS,
-        );
-        stockZeroed += 1;
-      } else {
-        missingFields += 1;
-      }
 
       const color = ['color', 'color_quantity'].includes(variationType)
         ? resolveVariantRowColor(row.color, colorLabels)
@@ -1360,14 +1704,26 @@
       const quantity = ['quantity', 'color_quantity'].includes(variationType)
         ? VARIANT_UTILS.parseQuantity(row.quantity)
         : 0;
-      const candidate = VARIANT_UTILS.findUniqueVariant(
-        variantMap,
-        color,
-        quantity,
-        variationType,
-      );
+      const candidate = variationType === 'attributes'
+        ? VARIANT_UTILS.findUniqueVariantByAttributes(variantMap, row.optionText, attributeGroups)
+        : VARIANT_UTILS.findUniqueVariant(variantMap, color, quantity, variationType);
       if (!candidate) {
         unresolved += 1;
+        if (currentRow?.stockField && !currentRow.stockField.disabled && !currentRow.stockField.readOnly) {
+          if (currentRow.stockField.value !== '0') {
+            currentRow.stockField.focus();
+            setNativeValue(currentRow.stockField, '0');
+            currentRow.stockField.dispatchEvent(new Event('blur', { bubbles: true }));
+          }
+          await waitForElement(
+            () => findCurrentRow()?.stockField?.value === '0' ? true : null,
+            'O UpSeller não confirmou estoque zero para uma variante.',
+            FIELD_WAIT_TIMEOUT_MS,
+          );
+          stockZeroed += 1;
+        } else {
+          missingFields += 1;
+        }
         continue;
       }
       currentRow = findCurrentRow();
@@ -1376,6 +1732,22 @@
         unresolved += 1;
         continue;
       }
+      if (normalizeColorLabel(currentRow.skuField.value) !== normalizeColorLabel(candidate.sku)) {
+        currentRow.skuField.focus();
+        setNativeValue(currentRow.skuField, candidate.sku);
+        currentRow.skuField.blur();
+      }
+      await waitForElement(
+        () => {
+          const updatedRow = findCurrentRow();
+          return updatedRow?.skuField
+            && normalizeColorLabel(updatedRow.skuField.value) === normalizeColorLabel(candidate.sku)
+            ? true
+            : null;
+        },
+        `O UpSeller não confirmou o SKU ${candidate.sku}.`,
+        FIELD_WAIT_TIMEOUT_MS,
+      );
 
       const price = typeof candidate.listingPrice === 'number'
         && Number.isFinite(candidate.listingPrice)
@@ -1434,18 +1806,6 @@
       if (canSetPrice && !priceWasSet) missingFields += 1;
       if (canSetDiscount && !discountWasSet) missingFields += 1;
 
-      currentRow = findCurrentRow();
-      const currentSkuField = currentRow?.skuField;
-      if (!currentSkuField || currentSkuField.disabled || currentSkuField.readOnly) {
-        missingFields += 1;
-        unresolved += 1;
-        continue;
-      }
-      if (normalizeColorLabel(currentSkuField.value) !== normalizeColorLabel(candidate.sku)) {
-        currentSkuField.focus();
-        setNativeValue(currentSkuField, candidate.sku);
-        currentSkuField.blur();
-      }
       await waitForElement(
         () => {
           const updatedRow = findCurrentRow();
@@ -1467,10 +1827,31 @@
       if (canSetDiscount) {
         discountFilled += 1;
       }
+
+      currentRow = findCurrentRow();
+      if (currentRow?.stockField && !currentRow.stockField.disabled && !currentRow.stockField.readOnly) {
+        if (currentRow.stockField.value !== '0') {
+          currentRow.stockField.focus();
+          setNativeValue(currentRow.stockField, '0');
+          currentRow.stockField.dispatchEvent(new Event('blur', { bubbles: true }));
+        }
+        await waitForElement(
+          () => {
+            const updatedRow = findCurrentRow();
+            return updatedRow?.stockField?.value === '0' ? true : null;
+          },
+          'O UpSeller não confirmou estoque zero para uma variante.',
+          FIELD_WAIT_TIMEOUT_MS,
+        );
+        stockZeroed += 1;
+      } else {
+        missingFields += 1;
+      }
     }
 
+    await ensureVariantGtinUnavailable();
     const warnings = [];
-    if (unresolved) warnings.push(`${unresolved} linha(s) sem combinação única de cor/quantidade`);
+    if (unresolved) warnings.push(`${unresolved} linha(s) sem combinação única de atributos/cores/quantidades`);
     if (missingPrices) warnings.push(`${missingPrices} opção(ões) sem preço normal calculado`);
     if (missingDiscountPrices) warnings.push(`${missingDiscountPrices} opção(ões) sem preço com desconto calculado`);
     if (missingFields) warnings.push(`${missingFields} campo(s) de SKU/preço/estoque indisponível(is)`);
@@ -1532,6 +1913,25 @@
     await waitForElement(
       () => fields.every(field => Number(field.value.replace(',', '.')) === 0) ? true : null,
       'O UpSeller não confirmou os valores zero para quantidade e os dois limites de compra.',
+    );
+  }
+
+  async function fillVariantPurchaseLimitZero() {
+    const purchaseLimit = await waitForElement(() => {
+      const exactField = document.querySelector(PURCHASE_LIMIT_FIELD_SELECTOR);
+      if (exactField instanceof HTMLInputElement && isVisible(exactField)) return exactField;
+      return findSalesFieldByLabel(/limite de compra/i);
+    }, 'Não encontrei o campo “Limite de Compra” para as variantes.', FIELD_WAIT_TIMEOUT_MS);
+    if (purchaseLimit.disabled || purchaseLimit.readOnly) {
+      throw new Error('O campo “Limite de Compra” está bloqueado no UpSeller.');
+    }
+    if (Number(purchaseLimit.value.replace(',', '.')) !== 0) {
+      setNativeValue(purchaseLimit, '0');
+    }
+    await waitForElement(
+      () => Number(purchaseLimit.value.replace(',', '.')) === 0 ? true : null,
+      'O UpSeller não confirmou o limite de compra zero para as variantes.',
+      FIELD_WAIT_TIMEOUT_MS,
     );
   }
 
@@ -1696,6 +2096,9 @@
         .image-progress-label { margin: -8px 0 0; color: #94a3b8; font-size: 12px; }
         .image-insertion-status { margin: -8px 0 0; color: #a7f3d0; font-size: 12px; }
         .image-insertion-status.error { color: #fca5a5; }
+        .variant-image-section { display: grid; gap: 8px; }
+        .variant-image-section[hidden] { display: none; }
+        .variant-image-section h3 { margin: 0; font-size: 13px; }
         label { display: grid; gap: 5px; font-weight: 650; }
         textarea { width: 100%; padding: 9px; resize: vertical; border: 1px solid #475569; border-radius: 6px; color: #f8fafc; background: #1e293b; font: inherit; }
         .images { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -1718,7 +2121,7 @@
           <p class="price-status" role="status" aria-live="polite">Preço normal: Venda Shopee + R$ 35,00; preço promocional: Venda Shopee. Ambos ajustados para terminar em ,99.</p>
           <p class="shipping-status" role="status" aria-live="polite">Peso e dimensões são estimativas da IA; revise antes de publicar.</p>
           <progress class="image-progress" max="9" value="0" aria-label="Progresso da geração de imagens"></progress>
-          <p class="image-progress-label" aria-live="polite">0 de 9 imagens geradas (0%)</p>
+          <p class="image-progress-label" aria-live="polite">0 de 9 imagens prontas (0%)</p>
           <p class="image-insertion-status" role="status" aria-live="polite">As imagens serão geradas em paralelo e adicionadas após o preenchimento dos demais campos.</p>
           <label>Título<textarea class="title" rows="2" readonly></textarea></label>
           <label>Descrição<textarea class="description" rows="5" readonly></textarea></label>
@@ -1726,8 +2129,12 @@
             <button class="copy-title" type="button">Copiar título</button>
             <button class="copy-description" type="button">Copiar descrição</button>
           </div>
-          <p class="hint">Revise o conteúdo antes de usá-lo. Até três imagens são geradas em paralelo; cada link é enviado ao UpSeller assim que a respectiva imagem fica pronta. A geração pode levar alguns minutos e consome créditos da sua conta OpenAI.</p>
+          <p class="hint">Revise o conteúdo antes de usá-lo. Imagens padrão e de variantes podem ser processadas em paralelo; as imagens de variantes são geradas uma por vez. No máximo duas imagens ficam em processamento ao mesmo tempo. Imagens já prontas para o mesmo produto e opção são reutilizadas sem nova geração. Cada link é enviado ao UpSeller assim que a imagem fica pronta. Cada imagem tem limite total de 2 minutos, incluindo uma nova tentativa automática. Imagens novas consomem créditos da sua conta OpenAI.</p>
           <div class="images" aria-label="Imagens geradas"></div>
+          <section class="variant-image-section" aria-label="Imagens das variantes" hidden>
+            <h3>Imagens das Variantes</h3>
+            <div class="variant-images images"></div>
+          </section>
         </div>
       </section>
     `;
@@ -1751,6 +2158,7 @@
         color: 'Variação de cor',
         quantity: 'Variação de quantidade',
         color_quantity: 'Variação de cor e quantidade',
+        attributes: 'Variação por atributos',
       };
       const confidence = `${Math.round(decision.classificationConfidence * 100)}% de confiança`;
       status.classList.toggle('variant', decision.listingMode === 'variants');
@@ -1768,10 +2176,21 @@
         !catalogOptions.some(option => option.toLocaleLowerCase('pt-BR').includes(label.toLocaleLowerCase('pt-BR'))),
       );
       const options = [...catalogOptions, ...explicitOptions];
-      status.textContent = `Classificação da IA: ${variationLabels[decision.variationType]} (${confidence}). Opções detectadas: ${options.join(', ')}.`;
+      const attributeDetails = (decision.variantAttributes || [])
+        .map(record => `${record.sku}: ${record.attributes.map(attribute =>
+          `${attribute.name}=${attribute.value}`,
+        ).join(', ')}`);
+      const attributesStatus = attributeDetails.length
+        ? ` Atributos identificados por SKU: ${attributeDetails.join('; ')}.`
+        : decision.variationType === 'attributes'
+          ? ' A IA não confirmou valores de atributos suficientes para criar as opções automaticamente.'
+          : '';
+      status.textContent = `Classificação da IA: ${variationLabels[decision.variationType]} (${confidence}). Opções detectadas: ${options.join(', ')}.${attributesStatus}`;
     }
 
     const imageFigures = new Map();
+    const variantImageFigures = new Map();
+    const variantImageJobs = new Map();
     const startedImages = new Map();
     let imageTimerId = null;
 
@@ -1821,18 +2240,23 @@
       }
     }
 
-    function startImage(index) {
+    function startImage(index, attempt = 1) {
       if (panelClosed || !Number.isInteger(index) || index < 0 || index >= 9) return;
 
       const figure = getImageFigure(index);
       const placeholder = figure.querySelector('.image-placeholder');
-      if (placeholder) placeholder.textContent = 'Gerando…';
+      if (placeholder) {
+        placeholder.textContent = attempt > 1 ? 'Reiniciando…' : 'Gerando…';
+        placeholder.classList.remove('error');
+      }
+      figure.querySelector('.image-timing').textContent =
+        attempt > 1 ? `Imagem ${index + 1}: nova tentativa` : '';
       startedImages.set(index, Date.now());
       updateImageTimers();
       if (imageTimerId === null) imageTimerId = window.setInterval(updateImageTimers, 1000);
     }
 
-    function finishImage(index, url, durationMs) {
+    function finishImage(index, url, durationMs, cacheHit = false, cacheWarning = '') {
       if (panelClosed || !Number.isInteger(index) || index < 0 || index >= 9) return;
       const figure = getImageFigure(index);
       figure.querySelector('.image-placeholder')?.remove();
@@ -1850,29 +2274,116 @@
       const elapsedSeconds = Number.isFinite(durationMs)
         ? durationMs / 1000
         : (Date.now() - (startedImages.get(index) || Date.now())) / 1000;
-      figure.querySelector('.image-timing').textContent =
-        `Imagem ${index + 1}: concluída em ${formatDuration(elapsedSeconds)}`;
+      const timing = figure.querySelector('.image-timing');
+      timing.textContent = cacheHit
+        ? `Imagem ${index + 1}: reutilizada do cache`
+        : cacheWarning
+          ? `Imagem ${index + 1}: cache indisponível; imagem gerada`
+          : `Imagem ${index + 1}: concluída em ${formatDuration(elapsedSeconds)}`;
+      if (cacheWarning) timing.title = cacheWarning;
       startedImages.delete(index);
       updateImageTimers();
       stopImageTimerIfIdle();
     }
 
-    function failImage(index, durationMs) {
+    function failImage(index, durationMs, errorMessage = '') {
       if (panelClosed || !Number.isInteger(index) || index < 0 || index >= 9) return;
       const figure = getImageFigure(index);
       const placeholder = figure.querySelector('.image-placeholder');
       if (placeholder) {
         placeholder.textContent = 'Falha';
         placeholder.classList.add('error');
+        if (errorMessage) placeholder.title = errorMessage;
       }
       const elapsedSeconds = Number.isFinite(durationMs)
         ? durationMs / 1000
         : (Date.now() - (startedImages.get(index) || Date.now())) / 1000;
-      figure.querySelector('.image-timing').textContent =
-        `Imagem ${index + 1}: falhou após ${formatDuration(elapsedSeconds)}`;
+      const timing = figure.querySelector('.image-timing');
+      timing.textContent = `Imagem ${index + 1}: falhou após ${formatDuration(elapsedSeconds)}`;
+      if (errorMessage) timing.title = errorMessage;
       startedImages.delete(index);
       updateImageTimers();
       stopImageTimerIfIdle();
+    }
+
+    function setVariantImageJobs(jobs) {
+      const section = root.querySelector('.variant-image-section');
+      const imageList = root.querySelector('.variant-images');
+      imageList.replaceChildren();
+      variantImageFigures.clear();
+      variantImageJobs.clear();
+      (jobs || []).forEach(job => {
+        if (
+          typeof job?.id !== 'string'
+          || typeof job.attributeName !== 'string'
+          || typeof job.optionLabel !== 'string'
+        ) return;
+        const figure = document.createElement('figure');
+        figure.dataset.variantImageId = job.id;
+        figure.dataset.attributeName = job.attributeName;
+        figure.dataset.optionLabel = job.optionLabel;
+        const placeholder = document.createElement('div');
+        placeholder.className = 'image-placeholder';
+        placeholder.textContent = 'Aguardando…';
+        const timing = document.createElement('figcaption');
+        timing.className = 'image-timing';
+        timing.textContent = `${job.attributeName}: ${job.optionLabel} — aguardando`;
+        figure.append(placeholder, timing);
+        imageList.append(figure);
+        variantImageFigures.set(job.id, figure);
+        variantImageJobs.set(job.id, job);
+      });
+      section.hidden = variantImageJobs.size === 0;
+    }
+
+    function startVariantImage(jobId, attempt = 1) {
+      const job = variantImageJobs.get(jobId);
+      const figure = variantImageFigures.get(jobId);
+      if (!job || !figure) return;
+      const placeholder = figure.querySelector('.image-placeholder');
+      placeholder.textContent = attempt > 1 ? 'Reiniciando…' : 'Gerando…';
+      placeholder.classList.remove('error');
+      figure.querySelector('.image-timing').textContent =
+        `${job.attributeName}: ${job.optionLabel} — ${attempt > 1 ? 'nova tentativa' : 'gerando'}`;
+    }
+
+    function finishVariantImage(jobId, url, durationMs, cacheHit = false, cacheWarning = '') {
+      const job = variantImageJobs.get(jobId);
+      const figure = variantImageFigures.get(jobId);
+      if (!job || !figure) return;
+      figure.querySelector('.image-placeholder')?.remove();
+      const image = document.createElement('img');
+      image.src = url;
+      image.alt = `Imagem da variante ${job.attributeName}: ${job.optionLabel}`;
+      const download = document.createElement('a');
+      download.href = url;
+      download.download = `variante-${jobId}.jpg`;
+      download.textContent = `Baixar ${job.optionLabel}`;
+      figure.prepend(image);
+      figure.append(download);
+      const elapsedSeconds = Number.isFinite(durationMs) ? durationMs / 1000 : 0;
+      const timing = figure.querySelector('.image-timing');
+      timing.textContent = cacheHit
+        ? `${job.attributeName}: ${job.optionLabel} — reutilizada do cache`
+        : cacheWarning
+          ? `${job.attributeName}: ${job.optionLabel} — cache indisponível; imagem gerada`
+          : `${job.attributeName}: ${job.optionLabel} — concluída em ${formatDuration(elapsedSeconds)}`;
+      if (cacheWarning) timing.title = cacheWarning;
+    }
+
+    function failVariantImage(jobId, durationMs, errorMessage = '') {
+      const job = variantImageJobs.get(jobId);
+      const figure = variantImageFigures.get(jobId);
+      if (!job || !figure) return;
+      const placeholder = figure.querySelector('.image-placeholder');
+      placeholder.textContent = 'Falha ao gerar';
+      placeholder.classList.add('error');
+      if (errorMessage) placeholder.title = errorMessage;
+      const elapsedSeconds = Number.isFinite(durationMs) ? durationMs / 1000 : 0;
+      const timing = figure.querySelector('.image-timing');
+      timing.textContent =
+        `${job.attributeName}: ${job.optionLabel} — falhou após ${formatDuration(elapsedSeconds)}`;
+      if (errorMessage) timing.title = errorMessage;
     }
 
     function setImageProgress(completed) {
@@ -1881,7 +2392,7 @@
       const percent = Math.round((count / 9) * 100);
       root.querySelector('.image-progress').value = count;
       root.querySelector('.image-progress-label').textContent =
-        `${count} de 9 imagens geradas (${percent}%)`;
+        `${count} de 9 imagens prontas (${percent}%)`;
     }
 
     function setImageInsertionStatus(message, isError = false) {
@@ -1929,10 +2440,14 @@
       setPriceStatus,
       setShippingStatus,
       setImageProgress,
+      setVariantImageJobs,
       setImageInsertionStatus,
       startImage,
       finishImage,
       failImage,
+      startVariantImage,
+      finishVariantImage,
+      failVariantImage,
     };
   }
 
@@ -1941,6 +2456,11 @@
     const generatedImageUrls = new Array(9);
     const queuedImageIndexes = new Set();
     const imageInsertionErrors = [];
+    const variantImageJobs = new Map();
+    const generatedVariantImageUrls = new Map();
+    const queuedVariantImageIds = new Set();
+    const variantImageGenerationErrors = [];
+    const variantImageInsertionErrors = [];
     let shippingFillPromise = Promise.resolve();
     let priceFillPromise = Promise.resolve();
     let imageInsertionQueue = Promise.resolve();
@@ -1950,6 +2470,8 @@
     let imageInsertionReady = false;
     let imageInsertionReadinessStarted = false;
     let imagesInserted = 0;
+    let variantImagesReady = false;
+    let variantImagesInserted = 0;
     let priceFillError = '';
     let shippingFillError = '';
     let fillErrorMessage = '';
@@ -1985,6 +2507,42 @@
       });
     }
 
+    function enqueueVariantImageInsertion(job, url) {
+      if (
+        !imageInsertionReady
+        || !variantImagesReady
+        || queuedVariantImageIds.has(job.id)
+      ) return;
+      queuedVariantImageIds.add(job.id);
+      imageInsertionQueue = imageInsertionQueue.then(async () => {
+        panel.setImageInsertionStatus(
+          `Adicionando imagem da variante ${job.optionLabel} (${job.attributeName})…`,
+        );
+        try {
+          await addGeneratedVariantImageByLink(job, url);
+          variantImagesInserted += 1;
+          panel.setImageInsertionStatus(
+            `${variantImagesInserted} imagem(ns) de variante adicionada(s) ao UpSeller.`,
+          );
+        } catch (error) {
+          const message = error.message || `Não foi possível adicionar a imagem de ${job.optionLabel}.`;
+          variantImageInsertionErrors.push({ ...job, message });
+          panel.setImageInsertionStatus(
+            `Imagem da variante ${job.optionLabel} não adicionada: ${message}`,
+            true,
+          );
+        }
+      });
+    }
+
+    function enqueueReadyVariantImages() {
+      if (!imageInsertionReady || !variantImagesReady) return;
+      generatedVariantImageUrls.forEach((url, jobId) => {
+        const job = variantImageJobs.get(jobId);
+        if (job && typeof url === 'string') enqueueVariantImageInsertion(job, url);
+      });
+    }
+
     function enableImageInsertionWhenFormReady() {
       if (
         !shippingFillStarted
@@ -2000,6 +2558,7 @@
         generatedImageUrls.forEach((url, index) => {
           if (typeof url === 'string') enqueueImageInsertion(index, url);
         });
+        enqueueReadyVariantImages();
         finalizeListing();
       }).catch(error => {
         panel.setImageInsertionStatus(
@@ -2022,22 +2581,69 @@
         await Promise.all([imageInsertionQueue, shippingFillPromise, priceFillPromise]);
         const generatedCount = generatedImageUrls.filter(url => typeof url === 'string').length;
         if (generationError) {
+          const variantGenerationSummary = variantImageGenerationErrors.length
+            ? ` Falha ao gerar imagem(ns) de variante: ${[...new Set(
+              variantImageGenerationErrors.map(({ optionLabel }) => optionLabel),
+            )].join(', ')}.`
+            : '';
+          const variantInsertionSummary = variantImageInsertionErrors.length
+            ? ` Falha ao inserir imagem(ns) de variante: ${[...new Set(
+              variantImageInsertionErrors.map(({ optionLabel }) => optionLabel),
+            )].join(', ')}.`
+            : '';
           panel.setImageInsertionStatus(
-            `${imagesInserted} de ${generatedCount} imagens geradas foram adicionadas ao UpSeller.`,
-            imageInsertionErrors.length > 0,
+            `${imagesInserted} de ${generatedCount} imagens gerais geradas foram adicionadas ao UpSeller.${variantGenerationSummary}${variantInsertionSummary}`,
+            imageInsertionErrors.length > 0
+              || variantImageGenerationErrors.length > 0
+              || variantImageInsertionErrors.length > 0,
           );
           panel.setStatus(
-            `Geração interrompida: ${generatedCount} de 9 imagens geradas; ${imagesInserted} adicionadas. ${generationError}`,
+            `Geração concluída com falhas: ${generatedCount} de 9 imagens gerais; ${imagesInserted} adicionadas.${variantGenerationSummary}${variantInsertionSummary} ${generationError}`,
             true,
           );
-        } else if (imageInsertionErrors.length > 0) {
+        } else if (
+          imageInsertionErrors.length > 0
+          || variantImageGenerationErrors.length > 0
+          || variantImageInsertionErrors.length > 0
+        ) {
           const failedIndexes = imageInsertionErrors.map(({ index }) => index + 1).join(', ');
+          const failedGenerationOptions = [...new Set(
+            variantImageGenerationErrors.map(({ optionLabel }) => optionLabel),
+          )].join(', ');
+          const failedInsertionOptions = [...new Set(
+            variantImageInsertionErrors.map(({ optionLabel }) => optionLabel),
+          )].join(', ');
+          const insertionReasons = [
+            imageInsertionErrors[0]?.message,
+            variantImageInsertionErrors[0]?.message,
+          ].filter(Boolean);
+          const insertionReason = [...new Set(insertionReasons)].join(' ');
+          const insertionWarnings = [];
+          if (imageInsertionErrors.length) {
+            insertionWarnings.push(
+              `${imagesInserted} de 9 imagens gerais adicionadas; falha nas imagens ${failedIndexes}`,
+            );
+          }
+          if (variantImageGenerationErrors.length) {
+            insertionWarnings.push(
+              `falha ao gerar imagem de variante: ${failedGenerationOptions}`,
+            );
+          }
+          if (variantImageInsertionErrors.length) {
+            insertionWarnings.push(
+              `${variantImagesInserted} imagem(ns) de variante adicionada(s); falha ao inserir: ${failedInsertionOptions}`,
+            );
+          }
           panel.setImageInsertionStatus(
-            `${imagesInserted} de 9 imagens adicionadas; falha nas imagens ${failedIndexes}.`,
+            `${insertionWarnings.join('; ')}.${insertionReason ? ` Motivo: ${insertionReason.slice(0, 240)}` : ''}`,
             true,
           );
           panel.setStatus(
-            `Geração concluída, mas ${imageInsertionErrors.length} imagem(ns) não foram inseridas automaticamente.`,
+            insertionReason
+              ? `Anúncio preparado, mas algumas imagens falharam ao adicionar: ${insertionReason.slice(0, 180)}`
+              : failedGenerationOptions
+                ? `Não foi possível gerar imagens para estas variantes: ${failedGenerationOptions}.`
+              : 'Anúncio preparado, mas algumas imagens precisam ser adicionadas manualmente.',
             true,
           );
         } else if (priceFillError) {
@@ -2046,7 +2652,12 @@
           panel.setImageInsertionStatus('Imagens adicionadas; revise manualmente peso, dimensões e envio.', true);
           setPanelStatus(`Anúncio parcialmente preparado: ${shippingFillError}`, true);
         } else if (listingMode === 'variants') {
-          setPanelStatus('Anúncio pronto: título, descrição, variantes, envio e nove imagens preenchidos no UpSeller.');
+          const variantImageSummary = variantImageJobs.size
+            ? `, ${variantImagesInserted} imagem(ns) correspondente(s) às variantes`
+            : '';
+          setPanelStatus(
+            `Anúncio pronto: título, descrição, variantes, envio, nove imagens${variantImageSummary} preenchidas no UpSeller.`,
+          );
         } else {
           panel.setImageInsertionStatus('As nove imagens foram adicionadas ao UpSeller.');
           setPanelStatus('Anúncio pronto: título, descrição, SKU, preço e nove imagens preenchidos no UpSeller.');
@@ -2063,6 +2674,14 @@
         if (message.type === 'listing') {
           listingStarted = true;
           listingMode = message.listingMode;
+          (message.variantImageJobs || []).forEach(job => {
+            if (
+              typeof job?.id === 'string'
+              && typeof job.attributeName === 'string'
+              && typeof job.optionLabel === 'string'
+            ) variantImageJobs.set(job.id, job);
+          });
+          panel.setVariantImageJobs(message.variantImageJobs || []);
           panel.root.querySelector('.title').value = message.title;
           panel.root.querySelector('.description').value = message.description;
           panel.setListingDecision(message);
@@ -2082,11 +2701,11 @@
                 });
                 setPanelStatus('Categoria confirmada. Selecionando a primeira promoção para habilitar os descontos das variantes…');
                 await selectFirstPromotion();
+                await fillVariantPurchaseLimitZero();
                 const colorStatus = ['color', 'color_quantity'].includes(message.variationType)
                   ? await configureColorVariants(
                     message.variantProducts,
                     message.variantColorOptions,
-                    message.variationType === 'color' ? message.variantLabels : [],
                     setPanelStatus,
                     message.variantColorWarning,
                   )
@@ -2101,19 +2720,36 @@
                 const categoryStatus = categorySelection.manuallySelected
                   ? 'Categoria selecionada manualmente.'
                   : `Categoria selecionada (${categorySelection.path.join(' > ')}).`;
-                setPanelStatus([categoryStatus, colorStatus, quantityStatus].filter(Boolean).join(' '));
+                const attributeDetails = (message.variantAttributes || [])
+                  .map(record => `${record.sku}: ${record.attributes.map(attribute =>
+                    `${attribute.name}=${attribute.value}`,
+                  ).join(', ')}`);
+                const attributesStatus = attributeDetails.length
+                  ? `Atributos identificados por SKU: ${attributeDetails.join('; ')}.`
+                  : message.variationType === 'attributes'
+                    ? 'A IA não confirmou valores de atributos suficientes para criar as opções automaticamente.'
+                    : '';
+                setPanelStatus([categoryStatus, colorStatus, quantityStatus, attributesStatus].filter(Boolean).join(' '));
+                if (message.variationType === 'attributes') {
+                  setPanelStatus('Criando os atributos e as opções identificados pela IA no UpSeller…');
+                  await createVariantAttributes(message.variantAttributes);
+                  setPanelStatus(`Atributos e opções criados (${message.variantAttributes.length} SKUs analisados).`);
+                }
                 setPanelStatus('Preenchendo o SKU base e vinculando a primeira sugestão do UpSeller…');
                 await fillVariantBaseSku(message.baseSku || message.sku);
-                setPanelStatus('SKU base vinculado. Associando SKUs e preços por cor e quantidade…');
+                setPanelStatus('SKU base vinculado. Associando SKUs e preços às combinações confirmadas…');
                 const skuStatus = await fillVariantSkusAndPrices(
                   message.variantProducts,
                   message.variantColorOptions,
                   message.variationType,
+                  message.variantAttributes,
                 );
+                variantImagesReady = true;
+                enqueueReadyVariantImages();
                 panel.setPriceStatus(`Preço normal calculado por SKU e kit. ${skuStatus}`);
                 priceFillStarted = true;
                 priceFillPromise = Promise.resolve();
-                setPanelStatus(`Variantes preparadas. ${[colorStatus, quantityStatus, skuStatus].filter(Boolean).join(' ')} O envio e as imagens continuam em paralelo.`);
+                setPanelStatus(`Variantes preparadas. ${[colorStatus, quantityStatus, attributesStatus, skuStatus].filter(Boolean).join(' ')} O envio e as imagens continuam em paralelo.`);
               } catch (error) {
                 const errorMessage = error.message || 'Não foi possível preparar o formulário de variantes.';
                 fillErrorMessage = `A preparação das variantes foi interrompida: ${errorMessage}`;
@@ -2140,6 +2776,7 @@
               setPanelStatus('Categoria confirmada. Selecionando a primeira promoção…');
               await selectFirstPromotion();
               await fillSalesZeroFields();
+              await ensureSimpleGtinUnavailable();
               port.postMessage({ type: 'category-complete', path: categorySelection.path });
               setPanelStatus('Primeira promoção selecionada. Preenchendo preço e envio enquanto as imagens são geradas…');
             } catch (error) {
@@ -2152,7 +2789,7 @@
           })();
         }
         if (message.type === 'image-start') {
-          panel.startImage(message.index);
+          panel.startImage(message.index, message.attempt);
         }
         if (message.type === 'image') {
           if (Number.isInteger(message.index) && message.index >= 0 && message.index < 9) {
@@ -2160,10 +2797,47 @@
             enqueueImageInsertion(message.index, message.url);
           }
           panel.setImageProgress(generatedImageUrls.filter(url => typeof url === 'string').length);
-          panel.finishImage(message.index, message.url, message.durationMs);
+          panel.finishImage(
+            message.index,
+            message.url,
+            message.durationMs,
+            message.cacheHit === true,
+            message.cacheWarning || '',
+          );
         }
         if (message.type === 'image-error') {
-          panel.failImage(message.index, message.durationMs);
+          panel.failImage(message.index, message.durationMs, message.message);
+          panel.setImageInsertionStatus(
+            `Imagem ${message.index + 1} falhou: ${(message.message || 'erro sem detalhes').slice(0, 180)}`,
+            true,
+          );
+        }
+        if (message.type === 'variant-image-start') {
+          panel.startVariantImage(message.jobId, message.attempt);
+          setPanelStatus(`Gerando imagem da variante ${message.optionLabel}…`);
+        }
+        if (message.type === 'variant-image') {
+          if (typeof message.jobId === 'string' && typeof message.url === 'string') {
+            generatedVariantImageUrls.set(message.jobId, message.url);
+            panel.finishVariantImage(
+              message.jobId,
+              message.url,
+              message.durationMs,
+              message.cacheHit === true,
+              message.cacheWarning || '',
+            );
+            enqueueReadyVariantImages();
+          }
+        }
+        if (message.type === 'variant-image-error') {
+          const error = {
+            jobId: message.jobId,
+            attributeName: message.attributeName || '',
+            optionLabel: message.optionLabel || message.jobId || 'opção',
+            message: message.message || 'Falha ao gerar a imagem da variante.',
+          };
+          variantImageGenerationErrors.push(error);
+          panel.failVariantImage(error.jobId, message.durationMs, error.message);
         }
         if (message.type === 'shipping-details') {
           shippingFillStarted = true;

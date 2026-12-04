@@ -1,4 +1,5 @@
--- Rode no SQL Editor depois de supabase-containers.sql para habilitar kits.
+-- Rode no SQL Editor depois de supabase-containers.sql para habilitar kits e
+-- associações manuais de variantes (kit_quantity distingue kits de variantes).
 
 alter table public.products
   add column if not exists parent_product_id uuid

@@ -1,6 +1,6 @@
 export const SKU_PREFIXES = ['WJ-', 'WL-', 'MJ-', 'TV-', 'ZEM-', 'ZH-'];
 
-export function parseSkuColorVariation(sku) {
+export function parseSkuVariation(sku) {
   const withoutKitSuffix = String(sku || '').trim().replace(/-KIT(?:-\d+)?$/i, '');
   const match = withoutKitSuffix.match(/^(.+-\d+)-([A-Z])$/i);
   return match
@@ -15,8 +15,8 @@ export function getSkuVariationMap(products) {
     if (!product || product.parent_product_id != null) return;
 
     const sku = String(product.sku || '').trim();
-    const colorVariation = parseSkuColorVariation(sku);
-    const baseSku = colorVariation ? colorVariation.baseSku : sku;
+    const skuVariation = parseSkuVariation(sku);
+    const baseSku = skuVariation ? skuVariation.baseSku : sku;
     if (!/^.+-\d+$/i.test(baseSku)) return;
 
     const familyKey = baseSku.toLocaleUpperCase('pt-BR');
@@ -29,7 +29,7 @@ export function getSkuVariationMap(products) {
     const skuKey = sku.toLocaleUpperCase('pt-BR');
     let member = family.members.get(skuKey);
     if (!member) {
-      member = { letter: colorVariation?.letter || null, products: [] };
+      member = { letter: skuVariation?.letter || null, products: [] };
       family.members.set(skuKey, member);
     }
     member.products.push(product);
