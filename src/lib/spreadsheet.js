@@ -1,4 +1,5 @@
 import { parseAmount } from './pricing.js';
+import { compressImage, downloadImageUrl, publicImageUrl } from './images.js';
 
 const XLSX_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
 const MAX_FILE_SIZE = 500 * 1024 * 1024;
@@ -54,6 +55,128 @@ function imageMimeType(path) {
     webp: 'image/webp',
     bmp: 'image/bmp',
   }[extension] || '';
+}
+
+async function embedSpreadsheetImages(workbookData, anchors) {
+  if (!anchors.length) return workbookData;
+  if (!jszipModule) jszipModule = import('jszip');
+  const JSZip = (await jszipModule).default;
+  const archive = await JSZip.loadAsync(workbookData);
+  const imageUrls = [...new Set(anchors.map(anchor => anchor.url))];
+  const images = new Map();
+  let nextImage = 0;
+  let firstError = null;
+
+  const workers = Array.from({ length: Math.min(4, imageUrls.length) }, async () => {
+    while (!firstError) {
+      const index = nextImage++;
+      if (index >= imageUrls.length) return;
+      const url = imageUrls[index];
+      try {
+        const source = await downloadImageUrl(url);
+        const jpeg = await compressImage(source);
+        images.set(url, {
+          name: `image${index + 1}.jpg`,
+          data: await jpeg.arrayBuffer(),
+        });
+      } catch (error) {
+        firstError = new Error(`Não consegui incorporar uma imagem ao arquivo: ${error.message || String(error)}`);
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (firstError) throw firstError;
+
+  const drawingRelationships = [];
+  const drawingAnchors = [];
+  const relationshipIds = new Map();
+  let pictureId = 0;
+  for (const [imageIndex, url] of imageUrls.entries()) {
+    const image = images.get(url);
+    const relationshipId = `rId${imageIndex + 1}`;
+    relationshipIds.set(url, relationshipId);
+    archive.file(`xl/media/${image.name}`, image.data);
+    drawingRelationships.push(
+      `<Relationship Id="${relationshipId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${image.name}"/>`,
+    );
+  }
+
+  for (const anchor of anchors) {
+    const relationshipId = relationshipIds.get(anchor.url);
+    const extent = 762000;
+    pictureId += 1;
+    drawingAnchors.push(
+      `<xdr:oneCellAnchor><xdr:from><xdr:col>${anchor.column}</xdr:col><xdr:colOff>47625</xdr:colOff><xdr:row>${anchor.row}</xdr:row><xdr:rowOff>38100</xdr:rowOff></xdr:from><xdr:ext cx="${extent}" cy="${extent}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${pictureId}" name="Image ${pictureId}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="${relationshipId}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${extent}" cy="${extent}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>`,
+    );
+  }
+
+  const sheetPath = 'xl/worksheets/sheet1.xml';
+  const sheetRelationshipsPath = 'xl/worksheets/_rels/sheet1.xml.rels';
+  const drawingPath = 'xl/drawings/drawing1.xml';
+  const contentTypesPath = '[Content_Types].xml';
+  const sheetFile = archive.file(sheetPath);
+  const contentTypesFile = archive.file(contentTypesPath);
+  if (!sheetFile || !contentTypesFile) {
+    throw new Error('Não consegui preparar a planilha para incorporar as imagens.');
+  }
+
+  let [sheetXml, relationshipsXml, contentTypesXml] = await Promise.all([
+    sheetFile.async('string'),
+    archive.file(sheetRelationshipsPath)?.async('string') || Promise.resolve(''),
+    contentTypesFile.async('string'),
+  ]);
+  const relationshipNumbers = [...relationshipsXml.matchAll(/Id="rId(\d+)"/g)]
+    .map(match => Number(match[1]));
+  const drawingRelationshipId = `rId${Math.max(0, ...relationshipNumbers) + 1}`;
+  if (!relationshipsXml) {
+    relationshipsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+      + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+  }
+  relationshipsXml = relationshipsXml.replace(
+    '</Relationships>',
+    `<Relationship Id="${drawingRelationshipId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
+  );
+  if (!sheetXml.includes('xmlns:r=')) {
+    sheetXml = sheetXml.replace(
+      '<worksheet ',
+      '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ',
+    );
+  }
+  sheetXml = sheetXml.replace(
+    '</worksheet>',
+    `<drawing r:id="${drawingRelationshipId}"/></worksheet>`,
+  );
+  const contentTypeDefaults = [
+    ['jpg', 'image/jpeg'],
+    ['jpeg', 'image/jpeg'],
+  ].filter(([extension]) => !new RegExp(`<Default[^>]+Extension="${extension}"`, 'i').test(contentTypesXml))
+    .map(([extension, contentType]) => `<Default Extension="${extension}" ContentType="${contentType}"/>`)
+    .join('');
+  contentTypesXml = contentTypesXml.replace(
+    '</Types>',
+    `${contentTypeDefaults}<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`,
+  );
+
+  archive.file(sheetPath, sheetXml);
+  archive.file(sheetRelationshipsPath, relationshipsXml);
+  archive.file(contentTypesPath, contentTypesXml);
+  archive.file(
+    drawingPath,
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+      + '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
+      + 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+      + 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+      + drawingAnchors.join('')
+      + '</xdr:wsDr>',
+  );
+  archive.file(
+    'xl/drawings/_rels/drawing1.xml.rels',
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+      + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + drawingRelationships.join('')
+      + '</Relationships>',
+  );
+  return archive.generateAsync({ type: 'arraybuffer' });
 }
 
 async function loadEmbeddedImageLoaders(file, imageIds) {
@@ -244,4 +367,66 @@ export async function readContainerFile(file) {
   }
 
   throw new Error('Não encontrei as colunas SKU/货号, nome/品名, custo e Shopee na planilha.');
+}
+
+export async function downloadContainerSpreadsheet(products, containerName) {
+  if (!xlsxModule) xlsxModule = await import(/* @vite-ignore */ XLSX_URL);
+
+  const XLSX = xlsxModule;
+  const rows = products.map(product => ({
+    SKU: product.sku || '',
+    Nome: product.nome || '',
+    Descrição: product.descricao || '',
+    Custo: product.custo ?? '',
+    Shopee: product.shopee ?? '',
+    Imagem: publicImageUrl(product.img_path),
+    'Imagem secundária': publicImageUrl(product.img_path_secondary),
+  }));
+  const worksheet = XLSX.utils.json_to_sheet(rows, {
+    header: ['SKU', 'Nome', 'Descrição', 'Custo', 'Shopee', 'Imagem', 'Imagem secundária'],
+  });
+  worksheet['!cols'] = [
+    { wch: 18 },
+    { wch: 32 },
+    { wch: 44 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 18 },
+  ];
+  worksheet['!rows'] = [{ hpt: 24 }, ...rows.map(() => ({ hpt: 66 }))];
+  const imageAnchors = [];
+  rows.forEach((row, index) => {
+    const rowNumber = index + 2;
+    for (const [column, columnIndex, imageUrl] of [
+      ['F', 5, row.Imagem],
+      ['G', 6, row['Imagem secundária']],
+    ]) {
+      if (!imageUrl) continue;
+      worksheet[`${column}${rowNumber}`] = {
+        t: 's',
+        v: ' ',
+        l: { Target: imageUrl, Tooltip: 'Abrir imagem original' },
+      };
+      imageAnchors.push({ row: index + 1, column: columnIndex, url: imageUrl });
+    }
+  });
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Produtos');
+  const workbookData = XLSX.write(workbook, { type: 'array', bookType: 'xlsx' });
+  const file = await embedSpreadsheetImages(workbookData, imageAnchors);
+  const blob = new Blob([file], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  const safeName = String(containerName || 'container')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+    .trim() || 'container';
+  anchor.href = url;
+  anchor.download = `${safeName}.xlsx`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
