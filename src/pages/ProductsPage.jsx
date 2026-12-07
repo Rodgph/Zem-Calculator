@@ -13,6 +13,8 @@ export default function ProductsPage({
   loadingContainers,
   onContainersChanged,
   onNotice,
+  onDownloadContainer,
+  downloadingContainerId,
   addProductOpen,
   onAddProductOpenChange,
 }) {
@@ -33,6 +35,9 @@ export default function ProductsPage({
     setSearchParams(nextParams);
   }
 
+  const selectedContainer = sortedContainers.find(
+    container => String(container.id) === String(containerFilter),
+  );
   const filtersToolbar = (
     <section className="catalog-toolbar catalog-scope-toolbar">
       <label className="catalog-filter">
@@ -49,6 +54,15 @@ export default function ProductsPage({
           ))}
         </select>
       </label>
+      <button
+        className="btn ghost"
+        type="button"
+        onClick={() => selectedContainer && onDownloadContainer(selectedContainer)}
+        disabled={!selectedContainer || Boolean(downloadingContainerId)}
+        title={selectedContainer ? `Baixar produtos de ${selectedContainer.nome}` : 'Selecione um contêiner para baixar'}
+      >
+        {downloadingContainerId === String(selectedContainer?.id) ? 'Baixando…' : '↓ Baixar contêiner'}
+      </button>
       <label className="catalog-filter">
         Prefixo SKU
         <select

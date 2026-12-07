@@ -6,7 +6,7 @@ import ProductsPage from './pages/ProductsPage.jsx';
 import { supabase } from './lib/supabase.js';
 import { downloadImageUrl, publicImageUrl, removeImages, uploadImage } from './lib/images.js';
 import { DEFAULT_MARGIN } from './lib/pricing.js';
-import { readContainerFile } from './lib/spreadsheet.js';
+import { downloadContainerSpreadsheet, readContainerFile } from './lib/spreadsheet.js';
 import {
   clearImportRecovery,
   loadImportRecovery,
@@ -99,6 +99,7 @@ export default function App() {
   const [importCancelling, setImportCancelling] = useState(false);
   const [importError, setImportError] = useState('');
   const [importProgress, setImportProgress] = useState(null);
+  const [downloadingContainerId, setDownloadingContainerId] = useState(null);
   const [draggingFile, setDraggingFile] = useState(false);
   const [addProductOpen, setAddProductOpen] = useState(false);
   const [extensionStatus, setExtensionStatus] = useState({ state: 'checking', installed: '', latest: '' });
@@ -127,6 +128,34 @@ export default function App() {
     setContainers(data || []);
     return data || [];
   }, []);
+
+  async function downloadContainer(container) {
+    if (!container || downloadingContainerId) return;
+    setDownloadingContainerId(String(container.id));
+    try {
+      const products = [];
+      let offset = 0;
+      while (true) {
+        const { data, error } = await supabase
+          .from('products')
+          .select('sku,nome,descricao,custo,shopee,img_path,img_path_secondary')
+          .eq('container_id', container.id)
+          .order('sku', { ascending: true })
+          .order('id', { ascending: true })
+          .range(offset, offset + 999);
+        if (error) throw new Error(error.message);
+        products.push(...(data || []));
+        if (!data || data.length < 1000) break;
+        offset += 1000;
+      }
+      await downloadContainerSpreadsheet(products, container.nome);
+      notify(`Planilha do contêiner “${container.nome}” baixada.`);
+    } catch (error) {
+      notify(`Não foi possível baixar o contêiner: ${error.message || String(error)}`, 'error');
+    } finally {
+      setDownloadingContainerId(null);
+    }
+  }
 
   useEffect(() => {
     refreshContainers();
@@ -955,6 +984,8 @@ export default function App() {
               loadingContainers={loadingContainers}
               onContainersChanged={refreshContainers}
               onNotice={notify}
+              onDownloadContainer={downloadContainer}
+              downloadingContainerId={downloadingContainerId}
               addProductOpen={addProductOpen}
               onAddProductOpenChange={setAddProductOpen}
             />
