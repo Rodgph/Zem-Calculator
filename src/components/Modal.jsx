@@ -1,4 +1,4 @@
-export default function Modal({ title, children, onClose, wide = false }) {
+export default function Modal({ title, children, onClose, wide = false, className = '' }) {
   return (
     <div
       className="modal-backdrop"
@@ -7,7 +7,7 @@ export default function Modal({ title, children, onClose, wide = false }) {
       }}
     >
       <section
-        className={`modal${wide ? ' modal-wide' : ''}`}
+        className={['modal', wide ? 'modal-wide' : '', className].filter(Boolean).join(' ')}
         role="dialog"
         aria-modal="true"
         aria-label={title}

@@ -25,6 +25,8 @@
   const STATUS_ID = 'upseller-bridge-store-status';
   const LISTING_HASH_KEY = 'zem-listing';
   const LISTING_PANEL_ID = 'upseller-bridge-listing-panel';
+  const STORE_EXTRACTION_PARAM = 'zem-stores';
+  const STORE_REQUEST_PARAM = 'zem-stores-request';
   const VARIANT_UTILS = globalThis.ZemVariantUtils;
 
   function isVisible(element) {
@@ -51,13 +53,150 @@
     return fallback && isVisible(fallback) ? fallback : null;
   }
 
+  function isOptionEnabled(option) {
+    return option.getAttribute('aria-disabled') !== 'true'
+      && !option.classList.contains('ant-select-item-option-disabled')
+      && !option.classList.contains('ant-select-dropdown-menu-item-disabled');
+  }
+
   function findFirstEnabledOption() {
     return Array.from(document.querySelectorAll(OPTION_SELECTOR)).find(option =>
-      isVisible(option)
-      && option.getAttribute('aria-disabled') !== 'true'
-      && !option.classList.contains('ant-select-item-option-disabled')
-      && !option.classList.contains('ant-select-dropdown-menu-item-disabled'),
+      isVisible(option) && isOptionEnabled(option),
     );
+  }
+
+  function getVisibleOptions() {
+    return Array.from(document.querySelectorAll(OPTION_SELECTOR)).filter(isVisible);
+  }
+
+  function getOpenDropdown() {
+    return Array.from(document.querySelectorAll(
+      '.ant-select-dropdown:not(.ant-select-dropdown-hidden), [role="listbox"]',
+    )).find(isVisible) || null;
+  }
+
+  function getDropdownScroller(dropdown) {
+    return dropdown?.querySelector(
+      '.rc-virtual-list-holder, .ant-select-dropdown-menu, .ant-select-dropdown-content',
+    ) || dropdown;
+  }
+
+  function normalizeStoreName(value) {
+    return String(value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase('pt-BR');
+  }
+
+  function readStoreOption(option) {
+    const name = (
+      option.querySelector('.ant-select-item-option-content')?.textContent
+      || option.textContent
+      || option.getAttribute('title')
+      || ''
+    ).replace(/\s+/g, ' ').trim();
+    if (!name) return null;
+
+    const value = option.getAttribute('data-value')
+      || option.getAttribute('title')
+      || name;
+    return {
+      id: String(value),
+      name,
+      disabled: !isOptionEnabled(option),
+    };
+  }
+
+  function collectStoreOptions(stores) {
+    getVisibleOptions().forEach(option => {
+      const store = readStoreOption(option);
+      if (store) stores.set(store.id, store);
+    });
+  }
+
+  async function scanStoreDropdown(onStep) {
+    const dropdown = getOpenDropdown();
+    const scroller = getDropdownScroller(dropdown);
+    let wrapped = false;
+
+    for (let step = 0; step < 60; step += 1) {
+      const match = onStep?.();
+      if (match) return match;
+
+      if (!scroller || scroller.scrollHeight <= scroller.clientHeight + 1) break;
+      const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+      if (atBottom) {
+        if (wrapped) break;
+        wrapped = true;
+        scroller.scrollTop = 0;
+      } else {
+        scroller.scrollTop = Math.min(
+          scroller.scrollHeight,
+          scroller.scrollTop + Math.max(80, scroller.clientHeight * 0.8),
+        );
+      }
+      await new Promise(resolve => window.setTimeout(resolve, 120));
+    }
+
+    return onStep?.() || null;
+  }
+
+  async function extractStoreOptions() {
+    const storeField = await waitForElement(
+      findStoreField,
+      'O seletor de loja não apareceu na página.',
+      FIELD_WAIT_TIMEOUT_MS,
+    );
+    storeField.click();
+    await waitForElement(
+      findFirstEnabledOption,
+      'A lista abriu, mas não encontrei nenhuma loja disponível.',
+    );
+
+    const stores = new Map();
+    await scanStoreDropdown(() => {
+      collectStoreOptions(stores);
+      return null;
+    });
+    return [...stores.values()];
+  }
+
+  function sendStoreResult(payload) {
+    try {
+      chrome.runtime.sendMessage(payload, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // The extension was reloaded or the page is closing.
+    }
+  }
+
+  async function reportStoreOptions() {
+    const requestId = new URL(window.location.href).searchParams.get(STORE_REQUEST_PARAM) || '';
+    try {
+      const stores = await extractStoreOptions();
+      sendStoreResult({ type: 'zem-stores-result', requestId, stores });
+    } catch (error) {
+      sendStoreResult({
+        type: 'zem-stores-result',
+        requestId,
+        error: error.message || 'Não foi possível extrair as lojas do UpSeller.',
+      });
+    }
+  }
+
+  function isStoreExtractionRequested() {
+    try {
+      return new URL(window.location.href).searchParams.get(STORE_EXTRACTION_PARAM) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function getRequestedStoreName() {
+    try {
+      const name = new URL(window.location.href).searchParams.get('zem-store');
+      return typeof name === 'string' ? name.trim() : '';
+    } catch {
+      return '';
+    }
   }
 
   function findPromotionSelect() {
@@ -561,6 +700,7 @@
   }
 
   function requestCategoryChoice(port, path, candidates, candidatesHaveChildren = []) {
+    if (!port) return Promise.resolve(null);
     return new Promise((resolve, reject) => {
       const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const timeout = window.setTimeout(() => {
@@ -790,6 +930,9 @@
           setStatus(`A categoria provável “${preferredCategory}” não apareceu nesta lista; procurando a melhor opção…`);
         } else {
           setStatus(`Classificando categoria — bloco ${depth + 1}…`);
+        }
+        if (!port) {
+          throw new Error('Categoria provável não bateu com o UpSeller e a classificação automática por IA não está disponível neste modo. Selecione a categoria manualmente.');
         }
         optionIndex = await requestCategoryChoice(port, path, candidates, candidatesHaveChildren);
       }
@@ -2890,34 +3033,244 @@
     }
   }
 
-  async function selectFirstStore() {
+  async function findStoreOptionByName(storeName) {
+    const normalizedName = normalizeStoreName(storeName);
+    if (!normalizedName) return null;
+
+    const exact = await scanStoreDropdown(() => getVisibleOptions().find(option => {
+      if (!isOptionEnabled(option)) return false;
+      return normalizeStoreName(readStoreOption(option)?.name) === normalizedName;
+    }) || null);
+    if (exact) return exact;
+
+    // Fallback: match parcial (nome pode vir com sufixos/espaços diferentes no UpSeller)
+    return scanStoreDropdown(() => getVisibleOptions().find(option => {
+      if (!isOptionEnabled(option)) return false;
+      const optionName = normalizeStoreName(readStoreOption(option)?.name);
+      return optionName.includes(normalizedName) || normalizedName.includes(optionName);
+    }) || null);
+  }
+
+  async function selectStore(storeName = '') {
     const storeField = await waitForElement(
       findStoreField,
       'O seletor de loja não apareceu na página.',
     );
     storeField.click();
-
-    const firstOption = await waitForElement(
+    await waitForElement(
       findFirstEnabledOption,
       'A lista abriu, mas não encontrei nenhuma loja disponível.',
     );
-    const storeName = firstOption.textContent?.trim() || firstOption.getAttribute('title') || '';
-    firstOption.click();
-    showStatus(storeName ? `Loja selecionada: ${storeName}` : 'Primeira loja selecionada.');
+
+    const option = storeName
+      ? await findStoreOptionByName(storeName)
+      : findFirstEnabledOption();
+    if (!option) {
+      const available = [...new Set(getVisibleOptions().map(o => readStoreOption(o)?.name).filter(Boolean))].slice(0, 8);
+      const hint = available.length ? ` Lojas visíveis: ${available.join(', ')}.` : '';
+      throw new Error(`A loja “${storeName}” não apareceu no seletor do UpSeller.${hint}`);
+    }
+
+    const selectedName = readStoreOption(option)?.name
+      || option.textContent?.trim()
+      || option.getAttribute('title')
+      || storeName;
+    option.click();
+    showStatus(selectedName ? `Loja selecionada: ${selectedName}` : 'Loja selecionada.');
   }
 
   let listingBootstrapStarted = false;
   let storeSelectionAttempted = false;
   let storeSelectionPromise = null;
+  let storeSelectionKey = '';
 
-  function ensureStoreSelected() {
-    if (!storeSelectionPromise) {
-      storeSelectionPromise = selectFirstStore().catch(error => {
-        storeSelectionPromise = null;
+  function ensureStoreSelected(storeName = '') {
+    const selectionKey = normalizeStoreName(storeName);
+    if (!storeSelectionPromise || storeSelectionKey !== selectionKey) {
+      storeSelectionKey = selectionKey;
+      storeSelectionPromise = selectStore(storeName).catch(error => {
+        if (storeSelectionKey === selectionKey) storeSelectionPromise = null;
         throw error;
       });
     }
     return storeSelectionPromise;
+  }
+
+  async function prefillListingDraft(product) {
+    const title = typeof product?.title === 'string' ? product.title.trim() : '';
+    const description = typeof product?.description === 'string' ? product.description.trim() : '';
+    const sku = typeof product?.sku === 'string' ? product.sku.trim() : '';
+    const listingPrice = Number(product?.listingPrice);
+    const promotionPrice = Number(product?.promotionPrice);
+    const shippingDetails = product?.shippingDetails;
+    const listingImageUrls = Array.isArray(product?.listingImageUrls)
+      ? product.listingImageUrls.filter(url => typeof url === 'string' && url.trim())
+      : (typeof product?.listingImageUrl === 'string' && product.listingImageUrl.trim()
+        ? [product.listingImageUrl.trim()]
+        : []);
+    const preferredCategoryPath = Array.isArray(product?.preferredCategoryPath)
+      ? product.preferredCategoryPath
+      : [];
+    const analysis = product?.variantAnalysis && typeof product.variantAnalysis === 'object'
+      ? product.variantAnalysis
+      : null;
+    const relatedProducts = Array.isArray(product?.relatedProducts) ? product.relatedProducts : [];
+    const selectedRelatedProduct = relatedProducts.find(candidate =>
+      String(candidate?.sku || '').trim().toLocaleUpperCase('pt-BR') === sku.toLocaleUpperCase('pt-BR'),
+    );
+    const baseSku = (product?.skuFamily && typeof product.skuFamily.baseSku === 'string' && product.skuFamily.baseSku.trim())
+      || (typeof selectedRelatedProduct?.parentSku === 'string' && selectedRelatedProduct.parentSku.trim())
+      || sku;
+    const hasVariantAnalysis = Boolean(
+      analysis
+      && analysis.listingMode === 'variants'
+      && ['color', 'quantity', 'color_quantity', 'attributes'].includes(analysis.variationType)
+      && Array.isArray(analysis.variantProducts)
+      && analysis.variantProducts.length > 0,
+    );
+
+    if (!title || !description) {
+      throw new Error('O título ou a descrição recebidos estão vazios.');
+    }
+
+    showStatus(hasVariantAnalysis ? 'Variações/kit detectados. Preenchendo título e descrição…' : 'Preenchendo título e descrição…');
+    await selectListingType(hasVariantAnalysis ? 'variants' : 'simple');
+    await fillListingFields(title, description, hasVariantAnalysis ? null : (sku || null));
+
+    let categoryPath = [];
+    let categoryPort = null;
+    try {
+      if (product?.supabaseAnonKey && product?.supabaseUrl) {
+        categoryPort = chrome.runtime.connect({ name: 'zem-listing' });
+        categoryPort.postMessage({ type: 'category-prefill-init', product });
+      }
+    } catch {
+      categoryPort = null;
+    }
+    try {
+      showStatus('Selecionando a categoria…');
+      const categorySelection = await selectListingCategory(categoryPort, showStatus, {
+        title,
+        description,
+        preferredCategoryPath,
+      });
+      categoryPath = Array.isArray(categorySelection?.path) ? categorySelection.path : [];
+    } catch (error) {
+      showStatus(error.message || 'Não foi possível selecionar a categoria automaticamente.', true);
+    } finally {
+      try { categoryPort?.disconnect(); } catch {}
+    }
+
+    try {
+      showStatus('Selecionando a promoção…');
+      await selectFirstPromotion();
+    } catch (error) {
+      showStatus(error.message || 'Não foi possível selecionar a promoção.', true);
+    }
+
+    let variantStatus = '';
+    if (hasVariantAnalysis) {
+      try {
+        showStatus('Configurando variações/kit…');
+        await fillVariantPurchaseLimitZero();
+        const colorStatus = ['color', 'color_quantity'].includes(analysis.variationType)
+          ? await configureColorVariants(
+            analysis.variantProducts,
+            Array.isArray(analysis.variantColorOptions) ? analysis.variantColorOptions : [],
+            showStatus,
+            typeof analysis.variantColorWarning === 'string' ? analysis.variantColorWarning : '',
+          )
+          : '';
+        const quantityStatus = ['quantity', 'color_quantity'].includes(analysis.variationType)
+          ? await configureQuantityVariants(
+            analysis.variantProducts,
+            Array.isArray(analysis.variantLabels) ? analysis.variantLabels : [],
+            showStatus,
+          )
+          : '';
+        let attributesStatus = '';
+        if (analysis.variationType === 'attributes') {
+          showStatus('Criando atributos/opções das variações…');
+          await createVariantAttributes(Array.isArray(analysis.variantAttributes) ? analysis.variantAttributes : []);
+          attributesStatus = `Atributos criados (${(analysis.variantAttributes || []).length} SKUs).`;
+        }
+        showStatus('Vinculando SKU base e preços das variações…');
+        await fillVariantBaseSku(baseSku);
+        const skuStatus = await fillVariantSkusAndPrices(
+          analysis.variantProducts,
+          Array.isArray(analysis.variantColorOptions) ? analysis.variantColorOptions : [],
+          analysis.variationType,
+          Array.isArray(analysis.variantAttributes) ? analysis.variantAttributes : [],
+        );
+        variantStatus = [colorStatus, quantityStatus, attributesStatus, skuStatus].filter(Boolean).join(' ');
+      } catch (error) {
+        showStatus(error.message || 'Não foi possível preencher as variações/kit.', true);
+      }
+    } else {
+      if (sku) {
+        try {
+          await fillSalesZeroFields();
+          await ensureSimpleGtinUnavailable();
+        } catch (error) {
+          showStatus(error.message || 'Não foi possível ajustar os campos de venda/GTIN.', true);
+        }
+      }
+      if (
+        Number.isFinite(listingPrice) && listingPrice > 0
+        && Number.isFinite(promotionPrice) && promotionPrice > 0
+      ) {
+        try {
+          showStatus('Preenchendo preço…');
+          await fillListingPrice(listingPrice, promotionPrice);
+        } catch (error) {
+          showStatus(error.message || 'Não foi possível preencher o preço.', true);
+        }
+      }
+    }
+
+    if (shippingDetails && typeof shippingDetails === 'object') {
+      try {
+        showStatus('Preenchendo peso, dimensões e envio…');
+        await fillShippingDetails(shippingDetails);
+      } catch (error) {
+        showStatus(error.message || 'Não foi possível preencher peso/dimensões/envio.', true);
+      }
+    }
+
+    if (listingImageUrls.length) {
+      for (let i = 0; i < listingImageUrls.length; i += 1) {
+        const url = listingImageUrls[i];
+        try {
+          showStatus(`Adicionando imagem do anúncio (${i + 1}/${listingImageUrls.length})…`);
+          await addGeneratedImageByLink(url);
+        } catch (error) {
+          showStatus(error.message || `Não foi possível adicionar a imagem ${i + 1} ao anúncio.`, true);
+        }
+      }
+    }
+
+    // Imagens por variante/kit/cor: usar as já geradas no modal (não gerar no UpSeller)
+    const variantImages = Array.isArray(product?.variantImages) ? product.variantImages : [];
+    if (variantImages.length) {
+      for (let i = 0; i < variantImages.length; i += 1) {
+        const vi = variantImages[i];
+        if (!vi || typeof vi.url !== 'string' || !vi.url.trim()) continue;
+        try {
+          showStatus(`Adicionando imagem da variação ${vi.optionLabel || vi.attributeName || i + 1} (${i + 1}/${variantImages.length})…`);
+          await addGeneratedVariantImageByLink(vi, vi.url);
+        } catch (error) {
+          showStatus(error.message || `Não foi possível adicionar a imagem da variação ${vi.optionLabel || ''}.`, true);
+        }
+      }
+    }
+
+    const categoryMessage = categoryPath.length
+      ? ` Categoria: ${categoryPath.join(' > ')}.`
+      : '';
+    const modeMessage = hasVariantAnalysis
+      ? `Variações/kit preenchidos${variantStatus ? ` (${variantStatus})` : ''}.`
+      : `Título, descrição${sku ? ', SKU' : ''}, preço, envio e imagem preenchidos.`;
+    showStatus(`${modeMessage}${categoryMessage} Revise antes de publicar.`);
   }
 
   function startListingFromLocation() {
@@ -2925,11 +3278,15 @@
 
     const product = readListingPayload();
     if (!product) {
+      const requestedStoreName = getRequestedStoreName();
       if (!storeSelectionAttempted) {
         storeSelectionAttempted = true;
-        ensureStoreSelected().catch(error => {
-          console.error('[Upseller Bridge] Não foi possível selecionar a primeira loja:', error);
-          showStatus(error.message || 'Não foi possível selecionar a primeira loja.', true);
+        if (requestedStoreName) {
+          showStatus(`Selecionando a loja ${requestedStoreName}…`);
+        }
+        ensureStoreSelected(requestedStoreName).catch(error => {
+          console.error('[Upseller Bridge] Não foi possível selecionar a loja:', error);
+          showStatus(error.message || 'Não foi possível selecionar a loja.', true);
         });
       }
       return false;
@@ -2937,26 +3294,43 @@
 
     if (listingBootstrapStarted) return true;
     listingBootstrapStarted = true;
-    showStatus('Anúncio recebido. Selecionando a loja…');
-    ensureStoreSelected()
-      .then(() => generateListing(product))
+    const storeName = (typeof product.store === 'string' && product.store.trim())
+      || getRequestedStoreName();
+    const isPrefillOnly = product?.prefillOnly === true
+      || (!product?.supabaseAnonKey && !Array.isArray(product?.images));
+    showStatus(
+      storeName
+        ? `Anúncio recebido. Selecionando a loja ${storeName}…`
+        : 'Anúncio recebido. Selecionando a loja…',
+    );
+    ensureStoreSelected(storeName)
+      .then(() => (isPrefillOnly ? prefillListingDraft(product) : generateListing(product)))
       .catch(error => {
         console.error('[Upseller Bridge] Não foi possível iniciar o anúncio:', error);
         showStatus(error.message || 'Não foi possível iniciar o anúncio.', true);
+      })
+      .finally(() => {
+        if (isPrefillOnly) {
+          try { chrome.runtime.sendMessage({ type: 'zem-listing-prefill-complete' }); } catch {}
+        }
       });
     return true;
   }
 
-  startListingFromLocation();
-  window.addEventListener('hashchange', startListingFromLocation);
-  window.addEventListener('popstate', startListingFromLocation);
-  const bootstrapStartedAt = Date.now();
-  const bootstrapInterval = window.setInterval(() => {
-    if (
-      startListingFromLocation()
-      || Date.now() - bootstrapStartedAt >= 30000
-    ) {
-      window.clearInterval(bootstrapInterval);
-    }
-  }, POLL_INTERVAL_MS);
+  if (isStoreExtractionRequested()) {
+    reportStoreOptions();
+  } else {
+    startListingFromLocation();
+    window.addEventListener('hashchange', startListingFromLocation);
+    window.addEventListener('popstate', startListingFromLocation);
+    const bootstrapStartedAt = Date.now();
+    const bootstrapInterval = window.setInterval(() => {
+      if (
+        startListingFromLocation()
+        || Date.now() - bootstrapStartedAt >= 30000
+      ) {
+        window.clearInterval(bootstrapInterval);
+      }
+    }, POLL_INTERVAL_MS);
+  }
 })();
