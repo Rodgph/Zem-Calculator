@@ -1,17 +1,33 @@
 (() => {
   const STORE_OPTION_SELECTOR = [
     '[role="option"]',
+    '[role="menuitem"]',
     '.up-micro-select-item',
     '.up-micro-select-option',
     '.up-micro-select-dropdown-menu-item',
+    '[data-value]',
+    '[data-key]',
+    'button',
     'li',
     '[class*="option"]',
+    '[class*="item"]',
+  ].join(', ');
+  const UPSELLER_DROPDOWN_OPTION_SELECTOR = [
+    '.up-micro-select-item.up-micro-select-item-option',
+    '.up-micro-select-dropdown [role="option"]',
+    '.up-micro-select-dropdown [role="menuitem"]',
+    '.up-micro-select-dropdown [class*="option"]',
+    '.up-micro-select-dropdown [class*="item"]',
   ].join(', ');
 
-  function getOptions(storeField, documentRef, fallbackSelector) {
+  function getUpsellerDropdownOptions(documentRef) {
+    return [...documentRef.querySelectorAll(UPSELLER_DROPDOWN_OPTION_SELECTOR)];
+  }
+
+  function getOptions(storeField, documentRef, fallbackSelector, isVisible = () => true) {
     const combobox = storeField?.matches?.('input[role="combobox"]')
       ? storeField
-      : storeField.querySelector?.('input[role="combobox"]')
+      : storeField?.querySelector?.('input[role="combobox"]')
         || documentRef.querySelector('#form_item_shopId[role="combobox"]');
     const controlledListId = combobox?.getAttribute('aria-controls')
       || combobox?.getAttribute('aria-owns');
@@ -19,16 +35,22 @@
     let candidates;
 
     if (controlledList) {
-      candidates = [
+      const controlledCandidates = [
         ...(controlledList.matches?.(STORE_OPTION_SELECTOR) ? [controlledList] : []),
         ...controlledList.querySelectorAll(STORE_OPTION_SELECTOR),
       ];
+      const hasVisibleControlledOption = controlledCandidates.some(option =>
+        isVisible(option)
+        && Boolean(option.textContent?.trim() || option.getAttribute('title')?.trim()),
+      );
+      if (hasVisibleControlledOption) {
+        candidates = controlledCandidates;
+      } else {
+        candidates = getUpsellerDropdownOptions(documentRef);
+      }
     } else {
       candidates = [
-        ...documentRef.querySelectorAll(
-          '.up-micro-select-dropdown:not(.up-micro-select-dropdown-hidden) .up-micro-select-item, '
-          + '.up-micro-select-dropdown:not(.up-micro-select-dropdown-hidden) [role="option"]',
-        ),
+        ...getUpsellerDropdownOptions(documentRef),
         ...documentRef.querySelectorAll(fallbackSelector),
       ];
     }
@@ -37,8 +59,9 @@
   }
 
   function findFirstEnabledOption(storeField, documentRef, isVisible, fallbackSelector) {
-    return getOptions(storeField, documentRef, fallbackSelector).find(option =>
+    return getOptions(storeField, documentRef, fallbackSelector, isVisible).find(option =>
       isVisible(option)
+      && Boolean(option.textContent?.trim() || option.getAttribute('title')?.trim())
       && option.getAttribute('aria-disabled') !== 'true'
       && !option.hasAttribute('disabled')
       && !option.classList.contains('up-micro-select-item-disabled')

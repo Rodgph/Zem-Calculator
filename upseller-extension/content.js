@@ -39,6 +39,12 @@
   }
 
   function findStoreField() {
+    const microSelectInput = document.querySelector('#form_item_shopId[role="combobox"]');
+    const microSelect = microSelectInput?.closest(
+      '.up-micro-select-selector, .up-micro-select-selection, .up-micro-select',
+    ) || microSelectInput;
+    if (microSelect && isVisible(microSelect)) return microSelect;
+
     const directMatch = document.querySelector(STORE_FIELD_SELECTOR);
     if (directMatch && isVisible(directMatch)) return directMatch;
 
@@ -51,6 +57,14 @@
 
     const fallback = document.querySelector('#basic form .ant-select-selector, #basic form [role="combobox"]');
     return fallback && isVisible(fallback) ? fallback : null;
+  }
+
+  function describeError(error) {
+    const message = typeof error?.message === 'string' ? error.message.trim() : '';
+    if (message) return message;
+    if (error?.stack) return `${error.name || 'Error'}: ${error.stack}`;
+    if (typeof error === 'string' && error.trim()) return error.trim();
+    return 'O UpSeller interrompeu a seleção da loja sem fornecer detalhes.';
   }
 
   function isOptionEnabled(option) {
@@ -81,7 +95,109 @@
       storeField,
       document,
       OPTION_SELECTOR,
+      isVisible,
     ).filter(isVisible);
+  }
+
+  function getStoreDropdownDiagnostics(storeField) {
+    const combobox = storeField?.matches?.('input[role="combobox"]')
+      ? storeField
+      : storeField?.querySelector?.('input[role="combobox"]')
+        || document.querySelector('#form_item_shopId[role="combobox"]');
+    const listId = combobox?.getAttribute('aria-controls')
+      || combobox?.getAttribute('aria-owns')
+      || '';
+    const controlledList = listId ? document.getElementById(listId) : null;
+    const options = globalThis.ZemStoreSelectUtils.getOptions(
+      storeField,
+      document,
+      OPTION_SELECTOR,
+      isVisible,
+    );
+    const rawUpsellerOptions = Array.from(
+      document.querySelectorAll('.up-micro-select-item.up-micro-select-item-option'),
+    );
+    const visibleDropdowns = Array.from(
+      document.querySelectorAll('.up-micro-select-dropdown'),
+    ).filter(isVisible);
+
+    return {
+      ariaExpanded: combobox?.getAttribute('aria-expanded') || 'missing',
+      comboboxFocused: document.activeElement === combobox,
+      controlledListId: listId || 'missing',
+      controlledListFound: Boolean(controlledList),
+      controlledListVisible: controlledList ? isVisible(controlledList) : false,
+      optionCount: options.length,
+      visibleOptionCount: options.filter(isVisible).length,
+      rawUpsellerOptionCount: rawUpsellerOptions.length,
+      visibleRawUpsellerOptionCount: rawUpsellerOptions.filter(isVisible).length,
+      visibleUpsellerDropdownCount: visibleDropdowns.length,
+    };
+  }
+
+  function waitForStoreOption(storeField) {
+    return waitForElement(
+      () => findFirstEnabledStoreOption(storeField),
+      'Não encontrei opções de loja no seletor do UpSeller.',
+    ).catch(error => {
+      console.error(
+        '[Upseller Bridge] Diagnóstico do seletor de lojas:',
+        JSON.stringify(getStoreDropdownDiagnostics(storeField)),
+      );
+      throw error;
+    });
+  }
+
+  function isStoreDropdownOpen(storeField) {
+    const combobox = storeField?.matches?.('input[role="combobox"]')
+      ? storeField
+      : storeField?.querySelector?.('input[role="combobox"]')
+        || document.querySelector('#form_item_shopId[role="combobox"]');
+    if (combobox?.getAttribute('aria-expanded') === 'true') return true;
+
+    return Array.from(document.querySelectorAll(
+      '[class*="up-micro-select-dropdown"], [role="listbox"], '
+      + '.up-micro-select-item.up-micro-select-item-option',
+    )).some(isVisible);
+  }
+
+  async function openStoreDropdown(storeField) {
+    const combobox = storeField?.matches?.('input[role="combobox"]')
+      ? storeField
+      : storeField?.querySelector?.('input[role="combobox"]')
+        || document.querySelector('#form_item_shopId[role="combobox"]');
+    const trigger = combobox?.closest('.up-micro-select-selector') || storeField;
+
+    trigger.dispatchEvent(new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      button: 0,
+      buttons: 1,
+    }));
+
+    const openedByMouseDown = await waitForOptionalElement(
+      () => isStoreDropdownOpen(storeField) || null,
+      800,
+    );
+    if (openedByMouseDown) return;
+
+    if (combobox) {
+      combobox.focus();
+      combobox.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        code: 'ArrowDown',
+        bubbles: true,
+        cancelable: true,
+      }));
+      const openedByKeyboard = await waitForOptionalElement(
+        () => isStoreDropdownOpen(storeField) || null,
+        800,
+      );
+      if (openedByKeyboard) return;
+    }
+
+    trigger.click();
   }
 
   function getOpenDropdown(storeField = findStoreField()) {
@@ -168,11 +284,8 @@
       'O seletor de loja não apareceu na página.',
       FIELD_WAIT_TIMEOUT_MS,
     );
-    storeField.click();
-    await waitForElement(
-      () => findFirstEnabledStoreOption(storeField),
-      'A lista abriu, mas não encontrei nenhuma loja disponível. Confirme se há lojas vinculadas à conta e tente recarregar a página.',
-    );
+    await openStoreDropdown(storeField);
+    await waitForStoreOption(storeField);
 
     const stores = new Map();
     await scanStoreDropdown(() => {
@@ -3080,11 +3193,8 @@
       findStoreField,
       'O seletor de loja não apareceu na página.',
     );
-    storeField.click();
-    await waitForElement(
-      () => findFirstEnabledStoreOption(storeField),
-      'A lista abriu, mas não encontrei nenhuma loja disponível. Confirme se há lojas vinculadas à conta e tente recarregar a página.',
-    );
+    await openStoreDropdown(storeField);
+    await waitForStoreOption(storeField);
 
     const option = storeName
       ? await findStoreOptionByName(storeName, storeField)
@@ -3309,8 +3419,9 @@
           showStatus(`Selecionando a loja ${requestedStoreName}…`);
         }
         ensureStoreSelected(requestedStoreName).catch(error => {
-          console.error('[Upseller Bridge] Não foi possível selecionar a loja:', error);
-          showStatus(error.message || 'Não foi possível selecionar a loja.', true);
+          const details = describeError(error);
+          console.error('[Upseller Bridge] Não foi possível selecionar a loja:', details, error);
+          showStatus(`Não foi possível selecionar a loja: ${details}`, true);
         });
       }
       return false;
@@ -3330,8 +3441,9 @@
     ensureStoreSelected(storeName)
       .then(() => (isPrefillOnly ? prefillListingDraft(product) : generateListing(product)))
       .catch(error => {
-        console.error('[Upseller Bridge] Não foi possível iniciar o anúncio:', error);
-        showStatus(error.message || 'Não foi possível iniciar o anúncio.', true);
+        const details = describeError(error);
+        console.error('[Upseller Bridge] Não foi possível iniciar o anúncio:', details, error);
+        showStatus(`Não foi possível iniciar o anúncio: ${details}`, true);
       })
       .finally(() => {
         if (isPrefillOnly) {

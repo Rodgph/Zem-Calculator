@@ -60,7 +60,7 @@ function listUpSellerStores() {
     const url = new URL('https://app.upseller.com/pt/products/shopee/create');
     url.searchParams.set('zem-stores', '1');
     url.searchParams.set('zem-stores-request', requestId);
-    chrome.tabs.create({ url: url.href, active: false }, tab => {
+    chrome.tabs.create({ url: url.href, active: true }, tab => {
       const current = pendingStoreRequests.get(requestId);
       if (!current) {
         closeTab(tab?.id);
