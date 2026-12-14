@@ -18,6 +18,7 @@
       ],
       "js": [
         "variant-utils.js",
+        "store-select-utils.js",
         "image-utils.js",
         "content.js"
       ],

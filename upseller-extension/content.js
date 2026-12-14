@@ -55,6 +55,8 @@
 
   function isOptionEnabled(option) {
     return option.getAttribute('aria-disabled') !== 'true'
+      && !option.hasAttribute('disabled')
+      && !option.classList.contains('up-micro-select-item-disabled')
       && !option.classList.contains('ant-select-item-option-disabled')
       && !option.classList.contains('ant-select-dropdown-menu-item-disabled');
   }
@@ -65,13 +67,35 @@
     );
   }
 
-  function getVisibleOptions() {
-    return Array.from(document.querySelectorAll(OPTION_SELECTOR)).filter(isVisible);
+  function findFirstEnabledStoreOption(storeField) {
+    return globalThis.ZemStoreSelectUtils.findFirstEnabledOption(
+      storeField,
+      document,
+      isVisible,
+      OPTION_SELECTOR,
+    );
   }
 
-  function getOpenDropdown() {
+  function getVisibleOptions(storeField = findStoreField()) {
+    return globalThis.ZemStoreSelectUtils.getOptions(
+      storeField,
+      document,
+      OPTION_SELECTOR,
+    ).filter(isVisible);
+  }
+
+  function getOpenDropdown(storeField = findStoreField()) {
+    const combobox = storeField?.matches?.('input[role="combobox"]')
+      ? storeField
+      : storeField?.querySelector?.('input[role="combobox"]');
+    const listId = combobox?.getAttribute('aria-controls')
+      || combobox?.getAttribute('aria-owns');
+    const controlledList = listId && document.getElementById(listId);
+    if (controlledList && isVisible(controlledList)) return controlledList;
+
     return Array.from(document.querySelectorAll(
-      '.ant-select-dropdown:not(.ant-select-dropdown-hidden), [role="listbox"]',
+      '.ant-select-dropdown:not(.ant-select-dropdown-hidden), '
+      + '.up-micro-select-dropdown:not(.up-micro-select-dropdown-hidden), [role="listbox"]',
     )).find(isVisible) || null;
   }
 
@@ -104,15 +128,15 @@
     };
   }
 
-  function collectStoreOptions(stores) {
-    getVisibleOptions().forEach(option => {
+  function collectStoreOptions(stores, storeField) {
+    getVisibleOptions(storeField).forEach(option => {
       const store = readStoreOption(option);
       if (store) stores.set(store.id, store);
     });
   }
 
-  async function scanStoreDropdown(onStep) {
-    const dropdown = getOpenDropdown();
+  async function scanStoreDropdown(onStep, storeField) {
+    const dropdown = getOpenDropdown(storeField);
     const scroller = getDropdownScroller(dropdown);
     let wrapped = false;
 
@@ -146,15 +170,15 @@
     );
     storeField.click();
     await waitForElement(
-      findFirstEnabledOption,
-      'A lista abriu, mas não encontrei nenhuma loja disponível.',
+      () => findFirstEnabledStoreOption(storeField),
+      'A lista abriu, mas não encontrei nenhuma loja disponível. Confirme se há lojas vinculadas à conta e tente recarregar a página.',
     );
 
     const stores = new Map();
     await scanStoreDropdown(() => {
-      collectStoreOptions(stores);
+      collectStoreOptions(stores, storeField);
       return null;
-    });
+    }, storeField);
     return [...stores.values()];
   }
 
@@ -3033,22 +3057,22 @@
     }
   }
 
-  async function findStoreOptionByName(storeName) {
+  async function findStoreOptionByName(storeName, storeField = findStoreField()) {
     const normalizedName = normalizeStoreName(storeName);
     if (!normalizedName) return null;
 
-    const exact = await scanStoreDropdown(() => getVisibleOptions().find(option => {
+    const exact = await scanStoreDropdown(() => getVisibleOptions(storeField).find(option => {
       if (!isOptionEnabled(option)) return false;
       return normalizeStoreName(readStoreOption(option)?.name) === normalizedName;
-    }) || null);
+    }) || null, storeField);
     if (exact) return exact;
 
     // Fallback: match parcial (nome pode vir com sufixos/espaços diferentes no UpSeller)
-    return scanStoreDropdown(() => getVisibleOptions().find(option => {
+    return scanStoreDropdown(() => getVisibleOptions(storeField).find(option => {
       if (!isOptionEnabled(option)) return false;
       const optionName = normalizeStoreName(readStoreOption(option)?.name);
       return optionName.includes(normalizedName) || normalizedName.includes(optionName);
-    }) || null);
+    }) || null, storeField);
   }
 
   async function selectStore(storeName = '') {
@@ -3058,15 +3082,15 @@
     );
     storeField.click();
     await waitForElement(
-      findFirstEnabledOption,
-      'A lista abriu, mas não encontrei nenhuma loja disponível.',
+      () => findFirstEnabledStoreOption(storeField),
+      'A lista abriu, mas não encontrei nenhuma loja disponível. Confirme se há lojas vinculadas à conta e tente recarregar a página.',
     );
 
     const option = storeName
-      ? await findStoreOptionByName(storeName)
-      : findFirstEnabledOption();
+      ? await findStoreOptionByName(storeName, storeField)
+      : findFirstEnabledStoreOption(storeField);
     if (!option) {
-      const available = [...new Set(getVisibleOptions().map(o => readStoreOption(o)?.name).filter(Boolean))].slice(0, 8);
+      const available = [...new Set(getVisibleOptions(storeField).map(o => readStoreOption(o)?.name).filter(Boolean))].slice(0, 8);
       const hint = available.length ? ` Lojas visíveis: ${available.join(', ')}.` : '';
       throw new Error(`A loja “${storeName}” não apareceu no seletor do UpSeller.${hint}`);
     }
