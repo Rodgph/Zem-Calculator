@@ -6,6 +6,12 @@ const IMAGE_GENERATION_CONCURRENCY = 2;
 const IMAGE_REQUEST_TIMEOUT_MS = 120_000;
 const VARIANT_UTILS = globalThis.ZemVariantUtils;
 const IMAGE_UTILS = globalThis.ZemImageUtils;
+const STORE_LIST_TIMEOUT_MS = 30_000;
+const pendingStoreRequests = new Map();
+const LISTING_QUEUE_LIMIT = 1;
+const LISTING_QUEUE_TAB_TIMEOUT_MS = 5 * 60 * 1000;
+const listingQueues = new Map();
+const queuedListingTabs = new Map();
 
 function post(port, message) {
   try {
@@ -13,6 +19,209 @@ function post(port, message) {
   } catch {
     // The page may have closed while a request was in flight.
   }
+}
+
+function closeTab(tabId) {
+  if (tabId == null) return;
+  chrome.tabs.remove(tabId, () => {
+    void chrome.runtime.lastError;
+  });
+}
+
+function finishStoreRequest(requestId, result) {
+  const entry = pendingStoreRequests.get(requestId);
+  if (!entry) return;
+  pendingStoreRequests.delete(requestId);
+  clearTimeout(entry.timeout);
+  closeTab(entry.tabId);
+  if (result.error) {
+    entry.reject(new Error(result.error));
+    return;
+  }
+  entry.resolve(Array.isArray(result.stores) ? result.stores : []);
+}
+
+function listUpSellerStores() {
+  return new Promise((resolve, reject) => {
+    const requestId = crypto.randomUUID();
+    const timeout = setTimeout(() => {
+      finishStoreRequest(requestId, {
+        error: 'O UpSeller não respondeu ao pedido de lojas a tempo.',
+      });
+    }, STORE_LIST_TIMEOUT_MS);
+    const entry = {
+      resolve,
+      reject,
+      timeout,
+      tabId: null,
+    };
+    pendingStoreRequests.set(requestId, entry);
+
+    const url = new URL('https://app.upseller.com/pt/products/shopee/create');
+    url.searchParams.set('zem-stores', '1');
+    url.searchParams.set('zem-stores-request', requestId);
+    chrome.tabs.create({ url: url.href, active: false }, tab => {
+      const current = pendingStoreRequests.get(requestId);
+      if (!current) {
+        closeTab(tab?.id);
+        return;
+      }
+      if (chrome.runtime.lastError || tab?.id == null) {
+        pendingStoreRequests.delete(requestId);
+        clearTimeout(timeout);
+        reject(new Error(
+          chrome.runtime.lastError?.message || 'Não foi possível abrir a página do UpSeller.',
+        ));
+        return;
+      }
+      current.tabId = tab.id;
+    });
+  });
+}
+
+function buildStoreUniqueTitle(title, storeName) {
+  const base = typeof title === 'string' ? title.trim() : '';
+  const store = typeof storeName === 'string' ? storeName.trim() : '';
+  if (!base || !store) return base;
+  const marker = `.=${store}.=`;
+  if (base.includes(marker)) return base;
+  return `${base} ${marker}`;
+}
+
+function buildListingPayload(listing, storeName = '') {
+  return listing
+    && typeof listing === 'object'
+    && typeof listing.title === 'string'
+    && typeof listing.description === 'string'
+    && listing.title.trim()
+    && listing.description.trim()
+    ? JSON.stringify({
+      prefillOnly: true,
+      title: buildStoreUniqueTitle(listing.title, storeName),
+      description: listing.description.trim(),
+      sku: typeof listing.sku === 'string' ? listing.sku.trim() : '',
+      price: Number.isFinite(Number(listing.price)) ? Number(listing.price) : null,
+      listingPrice: Number.isFinite(Number(listing.listingPrice)) ? Number(listing.listingPrice) : null,
+      promotionPrice: Number.isFinite(Number(listing.promotionPrice)) ? Number(listing.promotionPrice) : null,
+      preferredCategoryPath: Array.isArray(listing.preferredCategoryPath)
+        ? listing.preferredCategoryPath.filter(item => typeof item === 'string')
+        : [],
+      shippingDetails: listing.shippingDetails && typeof listing.shippingDetails === 'object'
+        ? listing.shippingDetails
+        : null,
+      listingImageUrl: typeof listing.listingImageUrl === 'string' ? listing.listingImageUrl.trim() : '',
+      listingImageUrls: Array.isArray(listing.listingImageUrls)
+        ? listing.listingImageUrls.filter(item => typeof item === 'string' && item.trim()).slice(0, 9)
+        : [],
+      skuFamily: listing.skuFamily && typeof listing.skuFamily === 'object'
+        ? listing.skuFamily
+        : null,
+      relatedProducts: Array.isArray(listing.relatedProducts)
+        ? listing.relatedProducts
+        : [],
+      images: Array.isArray(listing.images)
+        ? listing.images.filter(item => typeof item === 'string' && item.trim()).slice(0, 9)
+        : [],
+      imageReferenceFingerprint: typeof listing.imageReferenceFingerprint === 'string'
+        ? listing.imageReferenceFingerprint
+        : null,
+      variantAnalysis: listing.variantAnalysis && typeof listing.variantAnalysis === 'object'
+        ? listing.variantAnalysis
+        : null,
+      variantImages: Array.isArray(listing.variantImages)
+        ? listing.variantImages.filter(item => item && typeof item.url === 'string' && item.url.trim())
+        : [],
+      supabaseUrl: typeof listing.supabaseUrl === 'string' ? listing.supabaseUrl : '',
+      supabaseAnonKey: typeof listing.supabaseAnonKey === 'string' ? listing.supabaseAnonKey : '',
+    })
+    : '';
+}
+
+function finalizeQueuedListingTab(tabId) {
+  const queueId = queuedListingTabs.get(tabId);
+  if (!queueId) return;
+  queuedListingTabs.delete(tabId);
+  const queue = listingQueues.get(queueId);
+  if (!queue) return;
+  const index = queue.activeTabIds.indexOf(tabId);
+  if (index >= 0) queue.activeTabIds.splice(index, 1);
+  const timeout = queue.timeouts.get(tabId);
+  if (timeout) {
+    clearTimeout(timeout);
+    queue.timeouts.delete(tabId);
+  }
+  pumpListingQueue(queueId);
+}
+
+function pumpListingQueue(queueId) {
+  const queue = listingQueues.get(queueId);
+  if (!queue) return;
+  while ((queue.activeTabIds.length + queue.startingCount) < LISTING_QUEUE_LIMIT && queue.pending.length) {
+    const next = queue.pending.shift();
+    queue.startingCount += 1;
+    const isFirst = queue.activeTabIds.length === 0 && queue.startingCount === 1;
+    const url = new URL('https://app.upseller.com/pt/products/shopee/create');
+    url.searchParams.set('zem-store', next.name);
+    const listingPayload = queue.listing ? buildListingPayload(queue.listing, next.name) : '';
+    if (listingPayload) {
+      url.hash = new URLSearchParams({ 'zem-listing': listingPayload }).toString();
+    }
+    chrome.tabs.create({ url: url.href, active: isFirst }, tab => {
+      queue.startingCount = Math.max(0, queue.startingCount - 1);
+      if (chrome.runtime.lastError || tab?.id == null) {
+        console.warn('[upseller-bridge] Could not open queued listing tab:', chrome.runtime.lastError?.message);
+        pumpListingQueue(queueId);
+        return;
+      }
+      queue.activeTabIds.push(tab.id);
+      queuedListingTabs.set(tab.id, queueId);
+      const timeout = setTimeout(() => finalizeQueuedListingTab(tab.id), LISTING_QUEUE_TAB_TIMEOUT_MS);
+      queue.timeouts.set(tab.id, timeout);
+    });
+  }
+  if (!queue.pending.length && !queue.activeTabIds.length && queue.startingCount === 0) {
+    listingQueues.delete(queueId);
+  }
+}
+
+function openListingTabsForStores(stores, listing) {
+  const names = (Array.isArray(stores) ? stores : [])
+    .map(store => (typeof store?.name === 'string' ? store.name.trim() : ''))
+    .filter(Boolean);
+  if (!names.length) return Promise.resolve(0);
+
+  const hasListing = listing
+    && typeof listing === 'object'
+    && typeof listing.title === 'string'
+    && typeof listing.description === 'string'
+    && listing.title.trim()
+    && listing.description.trim();
+  // Sem payload de prefill, abre tudo (comportamento antigo).
+  if (!hasListing) {
+    return Promise.all(names.map((name, index) => new Promise((resolve, reject) => {
+      const url = new URL('https://app.upseller.com/pt/products/shopee/create');
+      url.searchParams.set('zem-store', name);
+      chrome.tabs.create({ url: url.href, active: index === 0 }, tab => {
+        if (chrome.runtime.lastError || tab?.id == null) {
+          reject(new Error(chrome.runtime.lastError?.message || `Não foi possível abrir a aba para ${name}.`));
+          return;
+        }
+        resolve(tab.id);
+      });
+    }))).then(tabs => tabs.length);
+  }
+
+  // Prefill multi-conta: abre em lotes de 1 para não estourar a classificação de categoria por IA.
+  const queueId = crypto.randomUUID();
+  listingQueues.set(queueId, {
+    pending: names.map(name => ({ name })),
+    listing,
+    activeTabIds: [],
+    startingCount: 0,
+    timeouts: new Map(),
+  });
+  pumpListingQueue(queueId);
+  return Promise.resolve(names.length);
 }
 
 function getSupabaseConfig(product) {
@@ -641,10 +850,97 @@ chrome.runtime.onConnect.addListener(port => {
       handleCategoryOptions(port, categoryContext, message);
       return;
     }
+    if (message?.type === 'category-prefill-init' && !started) {
+      try {
+        const product = message.product || {};
+        const config = getSupabaseConfig(product);
+        categoryContext = {
+          config,
+          product: {
+            title: typeof product.title === 'string' ? product.title : '',
+            description: typeof product.description === 'string' ? product.description : '',
+            price: Number.isFinite(Number(product.price)) ? Number(product.price) : 0,
+            sku: typeof product.sku === 'string' ? product.sku : '',
+          },
+          listing: {
+            title: typeof product.title === 'string' ? product.title : '',
+            description: typeof product.description === 'string' ? product.description : '',
+          },
+        };
+      } catch (error) {
+        post(port, { type: 'error', message: error.message || 'Não foi possível iniciar a classificação da categoria.' });
+      }
+      return;
+    }
     if (started || message?.type !== 'generate') return;
     started = true;
     runGeneration(port, message.product, context => {
       categoryContext = context;
     });
   });
+});
+
+chrome.tabs.onRemoved.addListener(tabId => {
+  finalizeQueuedListingTab(tabId);
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'zem-list-stores') {
+    listUpSellerStores()
+      .then(stores => sendResponse({ stores }))
+      .catch(error => sendResponse({
+        error: error.message || 'Não foi possível listar as lojas do UpSeller.',
+      }));
+    return true;
+  }
+
+  if (message?.type === 'zem-open-listing-tabs') {
+    openListingTabsForStores(message.stores, message.listing)
+      .then(opened => sendResponse({ opened }))
+      .catch(error => sendResponse({
+        error: error.message || 'Não foi possível abrir as abas do UpSeller.',
+      }));
+    return true;
+  }
+
+  if (message?.type === 'zem-generate-image') {
+    (async () => {
+      try {
+        const config = getSupabaseConfig(message.product || {});
+        const prompt = typeof message.prompt === 'string' ? message.prompt : '';
+        const images = Array.isArray(message.images)
+          ? message.images.filter(item => typeof item === 'string' && item.trim()).slice(0, 2)
+          : [];
+        const result = await IMAGE_UTILS.withRetry(async () => IMAGE_UTILS.withTimeout(
+          signal => invokeGenerator(config, {
+            action: 'image',
+            prompt,
+            images,
+            cacheIdentity: message.cacheIdentity || null,
+          }, signal),
+          IMAGE_REQUEST_TIMEOUT_MS,
+          'A geração da imagem excedeu o limite de 2 minutos.',
+        ));
+        sendResponse({ imageUrl: result?.imageUrl || '', cacheHit: result?.cacheHit === true });
+      } catch (error) {
+        sendResponse({ error: error.message || 'Não foi possível gerar a imagem.' });
+      }
+    })();
+    return true;
+  }
+
+  if (message?.type === 'zem-stores-result') {
+    finishStoreRequest(
+      typeof message.requestId === 'string' ? message.requestId : '',
+      { stores: message.stores, error: message.error },
+    );
+    return false;
+  }
+
+  if (message?.type === 'zem-listing-prefill-complete') {
+    const tabId = sender?.tab?.id;
+    if (tabId != null) finalizeQueuedListingTab(tabId);
+    return false;
+  }
+  return false;
 });

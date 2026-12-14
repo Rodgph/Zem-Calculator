@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { BsArrowRepeat } from 'react-icons/bs';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
@@ -6,6 +7,7 @@ import ImageCropSelector from '../components/ImageCropSelector.jsx';
 import ImageViewer from '../components/ImageViewer.jsx';
 import KitFormDialog from '../components/KitFormDialog.jsx';
 import MarketplaceFeesDialog from '../components/MarketplaceFeesDialog.jsx';
+import Modal from '../components/Modal.jsx';
 import ProductFormDialog from '../components/ProductFormDialog.jsx';
 import { supabase, SUPABASE_KEY, SUPABASE_URL } from '../lib/supabase.js';
 import {
@@ -35,6 +37,7 @@ import {
   uploadImage,
   uploadReferenceCrop,
 } from '../lib/images.js';
+import { buildImageCacheIdentity, buildVariantImageJobs } from '../lib/variantImageJobs.js';
 import {
   compareProductsByCode,
   getSkuVariationMap,
@@ -166,11 +169,36 @@ function ProductRow({
   const [costDirty, setCostDirty] = useState(false);
   const [savingListingStatus, setSavingListingStatus] = useState(false);
   const [adImageSelectorOpen, setAdImageSelectorOpen] = useState(false);
+  const [adImageSelectorPurpose, setAdImageSelectorPurpose] = useState('ai');
   const [adImageSelectorAnchor, setAdImageSelectorAnchor] = useState(null);
   const [adImageSelectorPosition, setAdImageSelectorPosition] = useState(null);
   const [preparingAdImages, setPreparingAdImages] = useState(false);
   const [selectedAdImages, setSelectedAdImages] = useState({ primary: true, secondary: false });
   const [adImageCrops, setAdImageCrops] = useState({});
+  const [multiAccountListingOpen, setMultiAccountListingOpen] = useState(false);
+  const [multiAccountListing, setMultiAccountListing] = useState({ title: '', description: '' });
+  const [multiAccountReferenceImages, setMultiAccountReferenceImages] = useState([]);
+  const [storeOptions, setStoreOptions] = useState([]);
+  const [selectedStores, setSelectedStores] = useState([]);
+  const [storesLoading, setStoresLoading] = useState(false);
+  const [storesError, setStoresError] = useState('');
+  const [multiAccountGenerating, setMultiAccountGenerating] = useState(false);
+  const [multiAccountGenerationError, setMultiAccountGenerationError] = useState('');
+  const [multiAccountListingMeta, setMultiAccountListingMeta] = useState(null);
+  const [multiAccountImages, setMultiAccountImages] = useState([]); // {index,prompt,url,cacheHit,loading,error}
+  const [multiAccountImagesLoading, setMultiAccountImagesLoading] = useState(false);
+  const [multiAccountShipping, setMultiAccountShipping] = useState(null);
+  const [multiAccountCategoryPath, setMultiAccountCategoryPath] = useState([]);
+  const [multiAccountAnalysis, setMultiAccountAnalysis] = useState(null);
+  const [multiAccountVariantImages, setMultiAccountVariantImages] = useState([]); // {id, attributeName, optionLabel, url, cacheHit, error}
+  const [multiAccountVariantImagesLoading, setMultiAccountVariantImagesLoading] = useState(false);
+  const multiAccountGenerationIdRef = useRef(0);
+  const multiAccountImageIdRef = useRef(0);
+  const multiAccountReferencePathsRef = useRef([]);
+  const multiAccountReferenceUrlsRef = useRef([]);
+  const storeRequestNonceRef = useRef('');
+  const storeRequestTimerRef = useRef(null);
+  const storeRequestStartedRef = useRef(false);
   const adImageSelectorRef = useRef(null);
   const categoryRowRef = useRef(null);
   const closeAdImageSelector = useCallback(() => {
@@ -178,6 +206,643 @@ function ProductRow({
     setAdImageSelectorAnchor(null);
     setAdImageSelectorPosition(null);
   }, []);
+  const requestStores = useCallback(() => {
+    const nonce = window.crypto.randomUUID();
+    storeRequestNonceRef.current = nonce;
+    window.clearTimeout(storeRequestTimerRef.current);
+    setStoresLoading(true);
+    setStoresError('');
+    setStoreOptions([]);
+    setSelectedStores([]);
+    window.postMessage({ type: 'zem-extension-stores-request', nonce }, window.location.origin);
+    storeRequestTimerRef.current = window.setTimeout(() => {
+      if (storeRequestNonceRef.current !== nonce) return;
+      storeRequestNonceRef.current = '';
+      setStoresLoading(false);
+      setStoresError('A extensão não respondeu. Verifique se ela está instalada e atualizada.');
+    }, 30000);
+  }, []);
+  const enabledStoreIds = storeOptions
+    .filter(store => !store.disabled)
+    .map(store => store.id);
+  const allStoresSelected = enabledStoreIds.length > 0
+    && enabledStoreIds.every(id => selectedStores.includes(id));
+  const toggleAllStores = () => {
+    setSelectedStores(current => {
+      const everySelected = enabledStoreIds.length > 0
+        && enabledStoreIds.every(id => current.includes(id));
+      if (everySelected) return current.filter(id => !enabledStoreIds.includes(id));
+      return [...new Set([...current, ...enabledStoreIds])];
+    });
+  };
+  function releaseMultiAccountReferences() {
+    const paths = multiAccountReferencePathsRef.current;
+    multiAccountReferencePathsRef.current = [];
+    multiAccountReferenceUrlsRef.current = [];
+    if (paths.length) removeImages(paths).catch(() => {});
+  }
+  useEffect(() => () => {
+    multiAccountGenerationIdRef.current += 1;
+    multiAccountImageIdRef.current += 1;
+    const paths = multiAccountReferencePathsRef.current;
+    multiAccountReferencePathsRef.current = [];
+    multiAccountReferenceUrlsRef.current = [];
+    if (paths.length) removeImages(paths).catch(() => {});
+  }, []);
+  const closeMultiAccountListing = () => {
+    multiAccountGenerationIdRef.current += 1;
+    multiAccountImageIdRef.current += 1;
+    setMultiAccountGenerating(false);
+    setMultiAccountImagesLoading(false);
+    setMultiAccountListingOpen(false);
+    setMultiAccountImages([]);
+    setMultiAccountListingMeta(null);
+    setMultiAccountShipping(null);
+    setMultiAccountCategoryPath([]);
+    setMultiAccountAnalysis(null);
+    setMultiAccountVariantImages([]);
+    setMultiAccountVariantImagesLoading(false);
+    releaseMultiAccountReferences();
+  };
+
+  async function openMultiAccountStores() {
+    const stores = storeOptions.filter(store => selectedStores.includes(store.id) && !store.disabled);
+    if (!stores.length) {
+      onNotice('Selecione pelo menos uma loja.', 'error');
+      return;
+    }
+    const draftTitle = (multiAccountListing?.title || '').trim();
+    const draftDescription = (multiAccountListing?.description || '').trim();
+    if (!draftTitle || !draftDescription) {
+      onNotice('Gere o título e a descrição antes de abrir as abas.', 'error');
+      return;
+    }
+
+    const basePrice = parseAmount(priceDraft) ?? calculations.shopee.price;
+    const listingPrice = getUpsellerListingPrice(basePrice);
+    const promotionPrice = getUpsellerPromotionPrice(basePrice);
+    const validPrice = Number.isFinite(listingPrice)
+      && listingPrice > 0
+      && Number.isFinite(promotionPrice)
+      && promotionPrice > 0;
+    const preferredCategoryPath = Array.isArray(multiAccountCategoryPath) && multiAccountCategoryPath.length
+      ? multiAccountCategoryPath
+      : (Array.isArray(product?.probableCategoryPath) ? product.probableCategoryPath : []);
+
+    // Monta dados de variações/kit (mesmo modelo do fluxo simples/createAd)
+    const relatedProductMap = new Map([[String(product.id), product]]);
+    (Array.isArray(relatedProducts) ? relatedProducts : []).forEach(item => {
+      relatedProductMap.set(String(item.id), item);
+    });
+    const candidateProductsBySku = new Map();
+    relatedProductMap.forEach(candidate => {
+      const skuKey = String(candidate.sku || '').trim().toLocaleUpperCase('pt-BR');
+      if (!skuKey) return;
+      const current = candidateProductsBySku.get(skuKey);
+      if (!current || String(candidate.id) === String(product.id)) {
+        candidateProductsBySku.set(skuKey, candidate);
+      }
+    });
+    const candidateProducts = [...candidateProductsBySku.values()];
+    const getCandidateShopeePrice = candidate => {
+      if (String(candidate.id) === String(product.id)) return basePrice;
+      const savedPrice = parseAmount(candidate.shopee);
+      if (savedPrice !== null && savedPrice > 0) return savedPrice;
+      const cost = parseAmount(candidate.custo);
+      if (cost === null) return null;
+      const calculation = calculateProduct({
+        ...candidate,
+        custo: cost,
+        shopee: null,
+        margens: { ...candidate.margens, shopee: margin },
+      }, 'shopee', fees);
+      return Number.isFinite(calculation.price) && calculation.price > 0 ? calculation.price : null;
+    };
+    const skuFamily = skuVariation && Array.isArray(skuVariation.members)
+      ? {
+        type: 'color',
+        baseSku: String(skuVariation.baseSku || ''),
+        skus: [...new Set(skuVariation.members.map(member => String(member.sku || '').trim()).filter(Boolean))],
+      }
+      : null;
+    const payloadRelatedProducts = candidateProducts.map(candidate => {
+      const shopeePrice = getCandidateShopeePrice(candidate);
+      const variantListingPrice = getUpsellerListingPrice(shopeePrice);
+      const variantPromotionPrice = getUpsellerPromotionPrice(shopeePrice);
+      return {
+        sku: String(candidate.sku || ''),
+        title: String(candidate.nome || candidate.sku || ''),
+        description: String(candidate.descricao || ''),
+        image: candidate.img_path || candidate.img_path_secondary
+          ? publicImageUrl(candidate.img_path || candidate.img_path_secondary)
+          : '',
+        parentSku: candidate.parent_product_id != null && candidate.kit_quantity != null
+          ? (Array.isArray(relatedProducts) ? relatedProducts : []).find(item => String(item.id) === String(candidate.parent_product_id))?.sku || null
+          : null,
+        manuallyLinked: candidate.parent_product_id != null && candidate.kit_quantity == null,
+        kitQuantity: candidate.parent_product_id != null
+          && candidate.kit_quantity != null
+          && Number.isFinite(Number(candidate.kit_quantity))
+          && Number.isInteger(Number(candidate.kit_quantity))
+          && Number(candidate.kit_quantity) >= 1
+          && Number(candidate.kit_quantity) <= 10000
+          ? Number(candidate.kit_quantity)
+          : null,
+        listingPrice: Number.isFinite(variantListingPrice) && variantListingPrice > 0 && variantListingPrice <= 999999.99
+          ? variantListingPrice
+          : null,
+        promotionPrice: Number.isFinite(variantPromotionPrice) && variantPromotionPrice > 0 && variantPromotionPrice <= 999999.99
+          ? variantPromotionPrice
+          : null,
+      };
+    });
+
+    const listingPayloadData = {
+      prefillOnly: true,
+      title: draftTitle,
+      description: draftDescription,
+      sku: String(product.sku || '').trim(),
+      price: Number.isFinite(basePrice) && basePrice > 0 ? basePrice : null,
+      listingPrice: validPrice ? listingPrice : null,
+      promotionPrice: validPrice ? promotionPrice : null,
+      preferredCategoryPath,
+      shippingDetails: multiAccountShipping && typeof multiAccountShipping === 'object'
+        ? multiAccountShipping
+        : null,
+      listingImageUrl: (multiAccountImages.find(item => item.url)?.url) || null,
+      listingImageUrls: (Array.isArray(multiAccountImages) ? multiAccountImages : [])
+        .filter(item => item && typeof item.url === 'string' && item.url.trim())
+        .map(item => item.url),
+      skuFamily,
+      relatedProducts: payloadRelatedProducts,
+      images: Array.isArray(multiAccountListingMeta?.imageUrls) ? multiAccountListingMeta.imageUrls : [],
+      imageReferenceFingerprint: multiAccountListingMeta?.fingerprint || null,
+      variantAnalysis: multiAccountAnalysis && typeof multiAccountAnalysis === 'object'
+        ? multiAccountAnalysis
+        : null,
+      variantImages: (Array.isArray(multiAccountVariantImages) ? multiAccountVariantImages : [])
+        .filter(item => item && typeof item.url === 'string' && item.url.trim())
+        .map(item => ({ id: item.id, attributeName: item.attributeName, optionLabel: item.optionLabel, url: item.url })),
+      supabaseUrl: SUPABASE_URL,
+      supabaseAnonKey: SUPABASE_KEY,
+    };
+
+    // Preferir a extensão (abre várias abas sem bloqueio de pop-up).
+    const nonce = window.crypto?.randomUUID?.() || String(Date.now());
+    const openedViaExtension = await new Promise(resolve => {
+      let done = false;
+      const finish = value => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        window.removeEventListener('message', handler);
+        resolve(value);
+      };
+      const timer = window.setTimeout(() => finish(false), 1500);
+      const handler = event => {
+        if (
+          event.source !== window
+          || event.origin !== window.location.origin
+          || event.data?.type !== 'zem-extension-open-tabs-response'
+          || event.data?.nonce !== nonce
+        ) {
+          return;
+        }
+        finish(!event.data?.error && Number(event.data?.opened) > 0);
+      };
+      window.addEventListener('message', handler);
+      window.postMessage(
+        {
+          type: 'zem-extension-open-tabs-request',
+          nonce,
+          stores: stores.map(store => ({ name: store.name })),
+          listing: listingPayloadData,
+        },
+        window.location.origin,
+      );
+    });
+
+    if (openedViaExtension) {
+      onNotice(
+        stores.length === 1
+          ? `Abrindo a aba do UpSeller para ${stores[0].name}.`
+          : `Abrindo ${stores.length} abas do UpSeller para as lojas selecionadas.`,
+      );
+      return;
+    }
+
+    // Fallback sem extensão abriria todas de uma vez e quebra a seleção de categoria.
+    onNotice(
+      'A extensão não respondeu (precisa da v0.12.63+ com fila). Recarregue a extensão em chrome://extensions e dê F5 nesta página do catálogo. As abas não foram abertas para evitar erro de categoria.',
+      'error',
+    );
+  }
+  async function generateMultiAccountImages({ imagePrompts, fingerprint, imageUrls, forceNew = false } = {}) {
+    const prompts = (Array.isArray(imagePrompts) ? imagePrompts : [])
+      .filter(prompt => typeof prompt === 'string' && prompt.trim())
+      .slice(0, 9);
+    const urls = Array.isArray(imageUrls) && imageUrls.length
+      ? imageUrls
+      : multiAccountReferenceUrlsRef.current;
+    if (!prompts.length || !urls.length) return;
+
+    const imageId = multiAccountImageIdRef.current + 1;
+    multiAccountImageIdRef.current = imageId;
+    setMultiAccountImagesLoading(true);
+    setMultiAccountImages(prompts.map((prompt, index) => ({
+      index,
+      prompt,
+      url: '',
+      cacheHit: false,
+      loading: true,
+      error: '',
+    })));
+
+    try {
+      const skuBase = String(skuVariation?.baseSku || product.sku || '').trim();
+      for (let i = 0; i < prompts.length; i += 1) {
+        if (imageId !== multiAccountImageIdRef.current) return;
+        const prompt = prompts[i];
+        try {
+          const cacheIdentity = skuBase
+            ? {
+              sku: skuBase,
+              slot: `listing-${i + 1}${forceNew ? `-r${Date.now()}-${i}` : ''}`,
+              ...(typeof fingerprint === 'string' && fingerprint
+                ? { referenceFingerprint: fingerprint }
+                : {}),
+            }
+            : null;
+          const finalPrompt = forceNew
+            ? `${prompt}\n\nVariação: gere uma composição diferente (ângulo/enquadramento/arranjo) mantendo o mesmo produto e fidelidade. seed:${Date.now()}-${i}.`
+            : prompt;
+          const { data, error } = await supabase.functions.invoke('generate-listing', {
+            body: {
+              action: 'image',
+              prompt: finalPrompt,
+              images: urls,
+              cacheIdentity,
+            },
+          });
+          if (imageId !== multiAccountImageIdRef.current) return;
+          if (error) throw new Error(await getFunctionErrorMessage(error));
+          if (typeof data?.imageUrl !== 'string' || !data.imageUrl.trim()) {
+            throw new Error('A geração não retornou a imagem do anúncio.');
+          }
+          setMultiAccountImages(current => current.map(item => item.index === i
+            ? { ...item, url: data.imageUrl, cacheHit: data?.cacheHit === true, loading: false, error: '' }
+            : item));
+        } catch (error) {
+          if (imageId !== multiAccountImageIdRef.current) return;
+          setMultiAccountImages(current => current.map(item => item.index === i
+            ? { ...item, loading: false, error: error.message || 'Não foi possível gerar a imagem.' }
+            : item));
+        }
+      }
+    } finally {
+      if (imageId === multiAccountImageIdRef.current) {
+        setMultiAccountImagesLoading(false);
+      }
+    }
+  }
+
+  async function generateMultiAccountVariantImages(analysis, imageUrls) {
+    const urls = Array.isArray(imageUrls) && imageUrls.length ? imageUrls : multiAccountReferenceUrlsRef.current;
+    if (!analysis || analysis.listingMode !== 'variants' || !urls.length) {
+      setMultiAccountVariantImages([]);
+      return;
+    }
+    const relatedForJobs = (() => {
+      const relatedProductMap = new Map([[String(product.id), product]]);
+      (Array.isArray(relatedProducts) ? relatedProducts : []).forEach(item => relatedProductMap.set(String(item.id), item));
+      return [...relatedProductMap.values()].map(candidate => ({
+        sku: String(candidate.sku || ''),
+        image: candidate.img_path || candidate.img_path_secondary
+          ? publicImageUrl(candidate.img_path || candidate.img_path_secondary)
+          : '',
+        kitQuantity: candidate.parent_product_id != null
+          && candidate.kit_quantity != null
+          && Number.isFinite(Number(candidate.kit_quantity))
+          && Number.isInteger(Number(candidate.kit_quantity))
+          ? Number(candidate.kit_quantity)
+          : null,
+      }));
+    })();
+    const jobs = buildVariantImageJobs({
+      variationType: analysis.variationType,
+      variantProducts: Array.isArray(analysis.variantProducts) ? analysis.variantProducts : [],
+      variantLabels: Array.isArray(analysis.variantLabels) ? analysis.variantLabels : [],
+      variantColorOptions: Array.isArray(analysis.variantColorOptions) ? analysis.variantColorOptions : [],
+      variantAttributes: Array.isArray(analysis.variantAttributes) ? analysis.variantAttributes : [],
+      relatedProducts: relatedForJobs,
+      productImages: urls,
+    });
+    if (!jobs.length) {
+      setMultiAccountVariantImages([]);
+      return;
+    }
+
+    const generationId = multiAccountGenerationIdRef.current;
+    setMultiAccountVariantImages(jobs.map(job => ({ ...job, url: '', cacheHit: false, error: '', loading: true })));
+    setMultiAccountVariantImagesLoading(true);
+    try {
+      for (const job of jobs) {
+        if (generationId !== multiAccountGenerationIdRef.current) return;
+        try {
+          const skuBase = String(skuVariation?.baseSku || product.sku || '').trim();
+          const cacheIdentity = buildImageCacheIdentity(skuBase, `variant-${job.id}`, null);
+          const { data, error } = await supabase.functions.invoke('generate-listing', {
+            body: {
+              action: 'image',
+              prompt: job.prompt,
+              images: job.images?.length ? job.images : urls,
+              cacheIdentity,
+            },
+          });
+          if (generationId !== multiAccountGenerationIdRef.current) return;
+          if (error) throw new Error(await getFunctionErrorMessage(error));
+          const imageUrl = typeof data?.imageUrl === 'string' ? data.imageUrl : '';
+          if (!imageUrl) throw new Error('A geração não retornou a imagem da variação.');
+          setMultiAccountVariantImages(current => current.map(item => item.id === job.id
+            ? { ...item, url: imageUrl, cacheHit: data?.cacheHit === true, loading: false, error: '' }
+            : item));
+        } catch (error) {
+          if (generationId !== multiAccountGenerationIdRef.current) return;
+          setMultiAccountVariantImages(current => current.map(item => item.id === job.id
+            ? { ...item, loading: false, error: error.message || 'Falha ao gerar imagem da variação.' }
+            : item));
+        }
+      }
+    } finally {
+      if (generationId === multiAccountGenerationIdRef.current) {
+        setMultiAccountVariantImagesLoading(false);
+      }
+    }
+  }
+  async function generateMultiAccountContent(referenceImages) {
+    if (!Array.isArray(referenceImages) || !referenceImages.length) {
+      setMultiAccountGenerationError('Selecione pelo menos uma imagem de referência.');
+      return;
+    }
+
+    const generationId = multiAccountGenerationIdRef.current + 1;
+    multiAccountGenerationIdRef.current = generationId;
+    setMultiAccountGenerating(true);
+    setMultiAccountGenerationError('');
+    multiAccountImageIdRef.current += 1;
+    setMultiAccountImages([]);
+    setMultiAccountImagesLoading(false);
+    setMultiAccountListingMeta(null);
+    setMultiAccountShipping(null);
+    setMultiAccountCategoryPath(Array.isArray(product?.probableCategoryPath) ? product.probableCategoryPath : []);
+    setMultiAccountAnalysis(null);
+    setMultiAccountVariantImages([]);
+    setMultiAccountVariantImagesLoading(false);
+    releaseMultiAccountReferences();
+
+    try {
+      const imageUrls = [];
+      for (const referenceImage of referenceImages) {
+        const uploaded = await uploadReferenceCrop(referenceImage);
+        multiAccountReferencePathsRef.current = [
+          ...multiAccountReferencePathsRef.current,
+          uploaded.path,
+        ];
+        multiAccountReferenceUrlsRef.current = [
+          ...multiAccountReferenceUrlsRef.current,
+          uploaded.url,
+        ];
+        imageUrls.push(uploaded.url);
+      }
+      let referenceFingerprint = null;
+      try {
+        referenceFingerprint = await fingerprintReferenceImages(referenceImages);
+      } catch {
+        referenceFingerprint = null;
+      }
+
+      const relatedProductMap = new Map([[String(product.id), product]]);
+      relatedProducts.forEach(relatedProduct => {
+        relatedProductMap.set(String(relatedProduct.id), relatedProduct);
+      });
+      const candidateProductsBySku = new Map();
+      relatedProductMap.forEach(candidate => {
+        const skuKey = String(candidate.sku || '').trim().toLocaleUpperCase('pt-BR');
+        if (!skuKey) return;
+        const current = candidateProductsBySku.get(skuKey);
+        if (!current || String(candidate.id) === String(product.id)) {
+          candidateProductsBySku.set(skuKey, candidate);
+        }
+      });
+      const candidateProducts = [...candidateProductsBySku.values()];
+      const price = parseAmount(priceDraft) ?? calculations.shopee.price;
+      if (!Number.isFinite(price) || price <= 0) {
+        throw new Error('Informe um preço de venda Shopee válido antes de gerar o anúncio.');
+      }
+
+      const getCandidateShopeePrice = candidate => {
+        if (String(candidate.id) === String(product.id)) return price;
+
+        const savedPrice = parseAmount(candidate.shopee);
+        if (savedPrice !== null && savedPrice > 0) return savedPrice;
+
+        const cost = parseAmount(candidate.custo);
+        if (cost === null) return null;
+        const calculation = calculateProduct({
+          ...candidate,
+          custo: cost,
+          shopee: null,
+          margens: { ...candidate.margens, shopee: margin },
+        }, 'shopee', fees);
+        return Number.isFinite(calculation.price) && calculation.price > 0
+          ? calculation.price
+          : null;
+      };
+      const skuFamily = skuVariation && Array.isArray(skuVariation.members)
+        ? {
+          type: 'color',
+          baseSku: String(skuVariation.baseSku || ''),
+          skus: [...new Set(skuVariation.members.map(member => String(member.sku || '').trim()).filter(Boolean))],
+        }
+        : null;
+
+      const productData = {
+        title: nameDraft.trim() || product.nome || '',
+        description: descricaoDraft.trim() || product.descricao || '',
+        price,
+        sku: product.sku || '',
+        images: imageUrls,
+        relatedProducts: candidateProducts.map(candidate => {
+          const shopeePrice = getCandidateShopeePrice(candidate);
+          const variantListingPrice = getUpsellerListingPrice(shopeePrice);
+          const variantPromotionPrice = getUpsellerPromotionPrice(shopeePrice);
+          return {
+            sku: String(candidate.sku || ''),
+            title: String(candidate.nome || candidate.sku || ''),
+            description: String(candidate.descricao || ''),
+            image: candidate.img_path || candidate.img_path_secondary
+              ? publicImageUrl(candidate.img_path || candidate.img_path_secondary)
+              : '',
+            parentSku: candidate.parent_product_id != null && candidate.kit_quantity != null
+              ? relatedProducts.find(item => String(item.id) === String(candidate.parent_product_id))?.sku || null
+              : null,
+            manuallyLinked: candidate.parent_product_id != null && candidate.kit_quantity == null,
+            kitQuantity: candidate.parent_product_id != null
+              && candidate.kit_quantity != null
+              && Number.isFinite(Number(candidate.kit_quantity))
+              && Number.isInteger(Number(candidate.kit_quantity))
+              && Number(candidate.kit_quantity) >= 1
+              && Number(candidate.kit_quantity) <= 10000
+              ? Number(candidate.kit_quantity)
+              : null,
+            listingPrice: Number.isFinite(variantListingPrice)
+              && variantListingPrice > 0
+              && variantListingPrice <= 999999.99
+              ? variantListingPrice
+              : null,
+            promotionPrice: Number.isFinite(variantPromotionPrice)
+              && variantPromotionPrice > 0
+              && variantPromotionPrice <= 999999.99
+              ? variantPromotionPrice
+              : null,
+          };
+        }),
+        skuFamily,
+      };
+
+      const { data, error } = await supabase.functions.invoke('generate-listing', {
+        body: { action: 'analyze', product: productData },
+      });
+      if (generationId !== multiAccountGenerationIdRef.current) return;
+      if (error) {
+        throw new Error(await getFunctionErrorMessage(error));
+      }
+      if (
+        typeof data?.title !== 'string'
+        || !data.title.trim()
+        || typeof data?.description !== 'string'
+        || !data.description.trim()
+      ) {
+        throw new Error('A geração não retornou título e descrição válidos.');
+      }
+
+      const listingMeta = {
+        imagePrompts: Array.isArray(data.imagePrompts) ? data.imagePrompts : [],
+        fingerprint: referenceFingerprint,
+        imageUrls,
+        shippingDetails: data.shippingDetails || null,
+      };
+      const analysis = {
+        listingMode: data.listingMode || 'simple',
+        variationType: data.variationType || 'none',
+        variantProducts: Array.isArray(data.variantProducts) ? data.variantProducts : [],
+        variantLabels: Array.isArray(data.variantLabels) ? data.variantLabels : [],
+        variantAttributes: Array.isArray(data.variantAttributes) ? data.variantAttributes : [],
+        variantColorOptions: Array.isArray(data.variantColorOptions) ? data.variantColorOptions : [],
+        variantColorWarning: typeof data.variantColorWarning === 'string' ? data.variantColorWarning : '',
+      };
+      setMultiAccountListing({
+        title: data.title.trim(),
+        description: data.description.trim(),
+      });
+      setMultiAccountListingMeta(listingMeta);
+      setMultiAccountShipping(data.shippingDetails || null);
+      setMultiAccountAnalysis(analysis);
+      try {
+        const prediction = await predictCategoryForProduct(product, {
+          title: data.title.trim(),
+          description: data.description.trim(),
+          priority: true,
+        });
+        const path = Array.isArray(prediction?.categoryPath) && prediction.categoryPath.length
+          ? prediction.categoryPath
+          : (Array.isArray(product?.probableCategoryPath) ? product.probableCategoryPath : []);
+        setMultiAccountCategoryPath(path);
+      } catch {
+        setMultiAccountCategoryPath(Array.isArray(product?.probableCategoryPath) ? product.probableCategoryPath : []);
+      }
+      if (listingMeta.imagePrompts.length) {
+        void generateMultiAccountImages(listingMeta);
+      }
+      // Gera imagens de kit/cor/variações no modal (não no UpSeller)
+      void generateMultiAccountVariantImages(analysis, imageUrls);
+    } catch (error) {
+      if (generationId !== multiAccountGenerationIdRef.current) return;
+      setMultiAccountGenerationError(
+        error.message || 'Não foi possível gerar o título e a descrição.',
+      );
+      releaseMultiAccountReferences();
+    } finally {
+      if (generationId === multiAccountGenerationIdRef.current) {
+        setMultiAccountGenerating(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!multiAccountListingOpen) {
+      storeRequestStartedRef.current = false;
+      return undefined;
+    }
+
+    const handleStoreResponse = event => {
+      if (
+        event.source !== window
+        || event.origin !== window.location.origin
+        || event.data?.type !== 'zem-extension-stores-response'
+        || event.data.nonce !== storeRequestNonceRef.current
+      ) {
+        return;
+      }
+
+      window.clearTimeout(storeRequestTimerRef.current);
+      storeRequestNonceRef.current = '';
+      setStoresLoading(false);
+
+      if (typeof event.data.error === 'string' && event.data.error.trim()) {
+        setStoreOptions([]);
+        setSelectedStores([]);
+        setStoresError(event.data.error.trim());
+        return;
+      }
+
+      const seen = new Set();
+      const stores = (Array.isArray(event.data.stores) ? event.data.stores : [])
+        .filter(store => store && typeof store.name === 'string' && store.name.trim())
+        .map((store, index) => {
+          const name = store.name.trim();
+          const id = typeof store.id === 'string' && store.id.trim()
+            ? store.id.trim()
+            : `${name}-${index}`;
+          return {
+            id,
+            name,
+            disabled: Boolean(store.disabled),
+          };
+        })
+        .filter(store => {
+          if (seen.has(store.id)) return false;
+          seen.add(store.id);
+          return true;
+        });
+
+      setStoreOptions(stores);
+      setSelectedStores([]);
+      setStoresError(stores.length
+        ? ''
+        : 'Nenhuma loja foi encontrada no seletor do UpSeller.');
+    };
+
+    window.addEventListener('message', handleStoreResponse);
+    if (!storeRequestStartedRef.current) {
+      storeRequestStartedRef.current = true;
+      requestStores();
+    }
+    return () => {
+      window.removeEventListener('message', handleStoreResponse);
+      window.clearTimeout(storeRequestTimerRef.current);
+    };
+  }, [multiAccountListingOpen, requestStores]);
   const primaryImagePath = displayImagePath || product.img_path;
   const secondaryImagePath = displaySecondaryImagePath || product.img_path_secondary;
   const adImageOptions = [
@@ -724,6 +1389,7 @@ function ProductRow({
           className="icon-button ad-create-button"
           type="button"
           onClick={event => {
+            setAdImageSelectorPurpose('ai');
             setSelectedAdImages({
               primary: Boolean(primaryImagePath),
               secondary: !primaryImagePath && Boolean(secondaryImagePath),
@@ -737,6 +1403,25 @@ function ProductRow({
           title="Criar anúncio com IA"
         >
           <span aria-hidden="true">🤖</span>
+        </button>
+        <button
+          className="icon-button multi-account-ad-button"
+          type="button"
+          onClick={event => {
+            setAdImageSelectorPurpose('multi-account');
+            setSelectedAdImages({
+              primary: Boolean(primaryImagePath),
+              secondary: !primaryImagePath && Boolean(secondaryImagePath),
+            });
+            setAdImageCrops({});
+            setAdImageSelectorAnchor(event.currentTarget);
+            setAdImageSelectorPosition(null);
+            setAdImageSelectorOpen(true);
+          }}
+          aria-label={`Publicar anúncio em múltiplas contas para ${product.nome || product.sku}`}
+          title="Publicar anúncio em múltiplas contas"
+        >
+          <span aria-hidden="true">📢</span>
         </button>
         {adImageSelectorOpen && (
           createPortal(
@@ -818,6 +1503,18 @@ function ProductRow({
                     const referenceImages = adImageOptions
                       .filter(image => selectedAdImages[image.key])
                       .map(image => adImageCrops[image.key]);
+                    if (adImageSelectorPurpose === 'multi-account') {
+                      setMultiAccountReferenceImages(referenceImages);
+                      setMultiAccountListing({
+                        title: nameDraft.trim() || product.nome || '',
+                        description: descricaoDraft.trim() || product.descricao || '',
+                      });
+                      setMultiAccountGenerationError('');
+                      closeAdImageSelector();
+                      setMultiAccountListingOpen(true);
+                      void generateMultiAccountContent(referenceImages);
+                      return;
+                    }
                     setPreparingAdImages(true);
                     try {
                       const opened = await onCreateAd(product, {
@@ -832,12 +1529,257 @@ function ProductRow({
                     }
                   }}
                 >
-                  {preparingAdImages ? 'Preparando recortes…' : 'Confirmar seleção'}
+                  {preparingAdImages
+                    ? 'Preparando recortes…'
+                    : adImageSelectorPurpose === 'multi-account'
+                      ? 'Continuar'
+                      : 'Confirmar seleção'}
                 </button>
               </div>
             </section>,
             document.body,
           )
+        )}
+        {multiAccountListingOpen && createPortal(
+          <Modal
+            title="Gerar anúncio para múltiplas contas"
+            onClose={closeMultiAccountListing}
+            className="multi-account-listing-modal"
+          >
+            <p className="muted multi-account-listing-intro">
+              Revise o título, a descrição e a imagem gerados pela mesma IA do modelo simples.
+            </p>
+            <fieldset className="store-picker">
+              <legend>Lojas que o robô vai abrir</legend>
+              {storesLoading ? (
+                <p className="store-picker-status">Buscando lojas no UpSeller…</p>
+              ) : null}
+              {storesError ? (
+                <p className="error-message" role="alert">{storesError}</p>
+              ) : null}
+              {!storesLoading && !storesError && storeOptions.length === 0 ? (
+                <p className="store-picker-status">Nenhuma loja encontrada.</p>
+              ) : null}
+              {storeOptions.length > 0 ? (
+                <>
+                  <div className="store-picker-toolbar">
+                    <label className="store-picker-all">
+                      <input
+                        type="checkbox"
+                        checked={allStoresSelected}
+                        onChange={toggleAllStores}
+                      />
+                      <span>Selecionar todas</span>
+                    </label>
+                    <span className="store-picker-count">
+                      {selectedStores.length} de {enabledStoreIds.length} selecionadas
+                    </span>
+                  </div>
+                  <div className="store-picker-list">
+                    {storeOptions.map(store => (
+                      <label className="store-picker-option" key={store.id}>
+                        <input
+                          type="checkbox"
+                          checked={selectedStores.includes(store.id)}
+                          disabled={store.disabled}
+                          onChange={event => {
+                            const checked = event.currentTarget.checked;
+                            setSelectedStores(current => (checked
+                              ? [...current, store.id]
+                              : current.filter(id => id !== store.id)));
+                          }}
+                        />
+                        <span>{store.name}</span>
+                        {store.disabled ? <small>indisponível</small> : null}
+                      </label>
+                    ))}
+                  </div>
+                </>
+              ) : null}
+              <button
+                className="btn ghost store-picker-reload"
+                type="button"
+                onClick={requestStores}
+                disabled={storesLoading}
+              >
+                {storesLoading ? 'Buscando lojas…' : 'Recarregar lojas'}
+              </button>
+            </fieldset>
+            <div className="multi-account-listing-generation">
+              <span>
+                {multiAccountGenerating
+                  ? 'Gerando título e descrição com IA…'
+                  : 'Título e descrição prontos para revisão.'}
+              </span>
+              <button
+                className="btn ghost"
+                type="button"
+                disabled={multiAccountGenerating || multiAccountReferenceImages.length === 0}
+                onClick={() => generateMultiAccountContent(multiAccountReferenceImages)}
+              >
+                {multiAccountGenerating ? 'Gerando…' : 'Gerar novamente'}
+              </button>
+            </div>
+            {multiAccountGenerationError ? (
+              <p className="error-message" role="alert">{multiAccountGenerationError}</p>
+            ) : null}
+            <label className="field">
+              Título do anúncio
+              <input
+                value={multiAccountListing.title}
+                disabled={multiAccountGenerating}
+                onChange={event => setMultiAccountListing(current => ({
+                  ...current,
+                  title: event.target.value,
+                }))}
+              />
+            </label>
+            <label className="field">
+              Descrição do anúncio
+              <textarea
+                value={multiAccountListing.description}
+                disabled={multiAccountGenerating}
+                onChange={event => setMultiAccountListing(current => ({
+                  ...current,
+                  description: event.target.value,
+                }))}
+                rows={8}
+              />
+            </label>
+            <fieldset className="multi-account-image-picker">
+              <legend>Imagens do anúncio (9)</legend>
+              {multiAccountImages.length ? (
+                <div className="multi-account-variant-images">
+                  {multiAccountImages.map(item => (
+                    <figure key={item.index} className="multi-account-image-preview">
+                      <div className={`multi-account-image-thumb${item.loading ? ' is-loading' : ''}`}>
+                        {item.loading ? (
+                          <svg className="multi-account-image-progress" viewBox="0 0 36 36" aria-hidden="true">
+                            <path className="track" d="M18 2.5a15.5 15.5 0 1 1 0 31a15.5 15.5 0 1 1 0-31" />
+                            <path className="bar" d="M18 2.5a15.5 15.5 0 1 1 0 31a15.5 15.5 0 1 1 0-31" />
+                          </svg>
+                        ) : null}
+                        {item.url ? (
+                          <img src={item.url} alt={`Imagem ${item.index + 1} do anúncio`} />
+                        ) : (
+                          <div className="multi-account-image-placeholder" aria-label={`Gerando imagem ${item.index + 1}`} />
+                        )}
+                      </div>
+                      <figcaption>
+                        <strong>Imagem {item.index + 1}</strong>
+                        {item.error
+                          ? <span className="error-message"> {item.error}</span>
+                          : item.loading
+                            ? ' Gerando…'
+                            : item.cacheHit
+                              ? ' Cache.'
+                              : ' Gerada.'}
+                        {' '}
+                        {item.url ? <a href={item.url} target="_blank" rel="noreferrer">Abrir</a> : null}
+                      </figcaption>
+                    </figure>
+                  ))}
+                </div>
+              ) : null}
+              {!multiAccountImagesLoading && !multiAccountImages.length ? (
+                <p className="multi-account-image-status">
+                  As imagens serão geradas automaticamente após o título e a descrição.
+                </p>
+              ) : null}
+              <div className="multi-account-image-actions">
+                <button
+                  className="btn ghost"
+                  type="button"
+                  disabled={multiAccountGenerating
+                    || multiAccountImagesLoading
+                    || !multiAccountListingMeta?.imagePrompts?.length}
+                  onClick={() => generateMultiAccountImages({ ...multiAccountListingMeta, forceNew: true })}
+                >
+                  {multiAccountImagesLoading
+                    ? 'Gerando imagens…'
+                    : multiAccountImages.some(item => item.url)
+                      ? 'Gerar imagens novamente'
+                      : 'Gerar imagens'}
+                </button>
+                <span>
+                  {multiAccountImages.length
+                    ? `${multiAccountImages.filter(item => item.url).length}/${multiAccountImages.length} imagens prontas; serão replicadas em todas as lojas.`
+                    : 'Até 9 imagens por anúncio, replicadas em todas as lojas.'}
+                </span>
+              </div>
+            </fieldset>
+            {multiAccountVariantImages.length ? (
+              <fieldset className="multi-account-image-picker">
+                <legend>Imagens das variações (kit/cor)</legend>
+                <div className="multi-account-variant-images">
+                  {multiAccountVariantImages.map(item => (
+                    <figure key={item.id} className="multi-account-image-preview">
+                      <div className={`multi-account-image-thumb${item.loading ? ' is-loading' : ''}`}>
+                        {item.loading ? (
+                          <svg className="multi-account-image-progress" viewBox="0 0 36 36" aria-hidden="true">
+                            <path className="track" d="M18 2.5a15.5 15.5 0 1 1 0 31a15.5 15.5 0 1 1 0-31" />
+                            <path className="bar" d="M18 2.5a15.5 15.5 0 1 1 0 31a15.5 15.5 0 1 1 0-31" />
+                          </svg>
+                        ) : null}
+                        {item.url ? (
+                          <img src={item.url} alt={`Variação ${item.optionLabel}`} />
+                        ) : (
+                          <div className="multi-account-image-placeholder" aria-label={`Gerando ${item.optionLabel}`} />
+                        )}
+                      </div>
+                      <figcaption>
+                        <strong>{item.optionLabel}</strong>
+                        {item.error
+                          ? <span className="error-message"> {item.error}</span>
+                          : item.loading
+                            ? ' Gerando…'
+                            : item.cacheHit
+                              ? ' Cache.'
+                              : ' Gerada.'}
+                      </figcaption>
+                    </figure>
+                  ))}
+                </div>
+                {multiAccountVariantImagesLoading ? (
+                  <p className="multi-account-image-status">Gerando imagens das variações…</p>
+                ) : null}
+              </fieldset>
+            ) : null}
+            <p className="multi-account-listing-images">
+              {selectedStores.length === 1
+                ? '1 loja selecionada'
+                : `${selectedStores.length} lojas selecionadas`}
+              {' · '}
+              {multiAccountReferenceImages.length === 1
+                ? '1 imagem de referência.'
+                : `${multiAccountReferenceImages.length} imagens de referência.`}
+            </p>
+            <div className="modal-actions">
+              <button
+                className="btn ghost"
+                type="button"
+                onClick={closeMultiAccountListing}
+              >
+                Cancelar
+              </button>
+              <button
+                className="btn"
+                type="button"
+                disabled={!selectedStores.length || storesLoading || multiAccountGenerating || multiAccountVariantImagesLoading || multiAccountImagesLoading}
+                title={(multiAccountVariantImagesLoading || multiAccountImagesLoading)
+                  ? 'Aguarde as imagens terminarem de gerar'
+                  : selectedStores.length
+                    ? 'Abrir abas do UpSeller para as lojas selecionadas'
+                    : 'Selecione pelo menos uma loja'}
+                onClick={() => { void openMultiAccountStores(); }}
+              >
+                {(multiAccountVariantImagesLoading || multiAccountImagesLoading)
+                  ? 'Gerando imagens…'
+                  : `Abrir ${selectedStores.length} ${selectedStores.length === 1 ? 'aba' : 'abas'}`}
+              </button>
+            </div>
+          </Modal>,
+          document.body,
         )}
         {allowAddKit && !isKit && (
           <button className="icon-button add-kit-button" type="button" onClick={() => onAddKit(product)} aria-label={`Criar kit de ${product.nome || product.sku}`}>

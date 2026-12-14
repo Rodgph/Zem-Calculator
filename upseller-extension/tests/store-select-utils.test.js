@@ -48,6 +48,24 @@ test('finds enabled UpSeller shop options through the combobox aria-controls lis
   );
 });
 
+test('returns only options from the shop list when collecting available stores', () => {
+  const shopOption = option({ className: 'up-micro-select-item' });
+  const unrelatedOption = option({ className: 'up-micro-select-item' });
+  const list = { querySelectorAll: () => [shopOption] };
+  const documentRef = {
+    getElementById: () => list,
+    querySelectorAll: () => [unrelatedOption],
+  };
+
+  const options = sandbox.ZemStoreSelectUtils.getOptions(
+    storeField('form_item_shopId_list'),
+    documentRef,
+    '',
+  );
+  assert.equal(options.length, 1);
+  assert.equal(options[0], shopOption);
+});
+
 test('does not select an unrelated dropdown when the controlled shop list is empty', () => {
   const unrelatedOption = option({ className: 'up-micro-select-item' });
   const list = { querySelectorAll: () => [] };

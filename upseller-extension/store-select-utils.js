@@ -8,8 +8,8 @@
     '[class*="option"]',
   ].join(', ');
 
-  function findFirstEnabledOption(storeField, documentRef, isVisible, fallbackSelector) {
-    const combobox = storeField.matches?.('input[role="combobox"]')
+  function getOptions(storeField, documentRef, fallbackSelector) {
+    const combobox = storeField?.matches?.('input[role="combobox"]')
       ? storeField
       : storeField.querySelector?.('input[role="combobox"]')
         || documentRef.querySelector('#form_item_shopId[role="combobox"]');
@@ -33,7 +33,11 @@
       ];
     }
 
-    return [...new Set(candidates)].find(option =>
+    return [...new Set(candidates)];
+  }
+
+  function findFirstEnabledOption(storeField, documentRef, isVisible, fallbackSelector) {
+    return getOptions(storeField, documentRef, fallbackSelector).find(option =>
       isVisible(option)
       && option.getAttribute('aria-disabled') !== 'true'
       && !option.hasAttribute('disabled')
@@ -43,5 +47,5 @@
     );
   }
 
-  globalThis.ZemStoreSelectUtils = { findFirstEnabledOption };
+  globalThis.ZemStoreSelectUtils = { findFirstEnabledOption, getOptions };
 })();
