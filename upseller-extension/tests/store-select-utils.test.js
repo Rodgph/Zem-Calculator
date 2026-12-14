@@ -12,7 +12,7 @@ const sandbox = {};
 vm.runInNewContext(source, sandbox);
 const { findFirstEnabledOption } = sandbox.ZemStoreSelectUtils;
 
-function option({ disabled = false, role = null, className = '' } = {}) {
+function option({ disabled = false, role = null, className = '', text = 'Loja' } = {}) {
   const classes = new Set(className.split(/\s+/).filter(Boolean));
   const attributes = new Map();
   if (disabled) attributes.set('disabled', '');
@@ -21,6 +21,7 @@ function option({ disabled = false, role = null, className = '' } = {}) {
     classList: { contains: name => classes.has(name) },
     getAttribute: name => attributes.get(name) || null,
     hasAttribute: name => attributes.has(name),
+    textContent: text,
   };
 }
 
@@ -48,6 +49,23 @@ test('finds enabled UpSeller shop options through the combobox aria-controls lis
   );
 });
 
+test('finds shop entries with UpSeller item classes and menuitem roles', () => {
+  const menuOption = option({
+    role: 'menuitem',
+    className: 'up-micro-select-dropdown-item',
+  });
+  const list = { querySelectorAll: () => [menuOption] };
+  const documentRef = {
+    getElementById: id => id === 'form_item_shopId_list' ? list : null,
+    querySelectorAll: () => [],
+  };
+
+  assert.equal(
+    findFirstEnabledOption(storeField('form_item_shopId_list'), documentRef, () => true, ''),
+    menuOption,
+  );
+});
+
 test('returns only options from the shop list when collecting available stores', () => {
   const shopOption = option({ className: 'up-micro-select-item' });
   const unrelatedOption = option({ className: 'up-micro-select-item' });
@@ -71,12 +89,93 @@ test('does not select an unrelated dropdown when the controlled shop list is emp
   const list = { querySelectorAll: () => [] };
   const documentRef = {
     getElementById: () => list,
-    querySelectorAll: () => [unrelatedOption],
+    querySelectorAll: selector => selector.includes('.up-micro-select-dropdown')
+      ? []
+      : [unrelatedOption],
   };
 
   assert.equal(
     findFirstEnabledOption(storeField('form_item_shopId_list'), documentRef, () => true, ''),
     undefined,
+  );
+});
+
+test('finds UpSeller dropdown entries when the controlled list has no option children', () => {
+  const dropdownOption = option({
+    role: 'menuitem',
+    className: 'up-micro-select-dropdown-menu-item',
+  });
+  const list = { querySelectorAll: () => [] };
+  const documentRef = {
+    getElementById: () => list,
+    querySelectorAll: selector => selector.includes('.up-micro-select-dropdown')
+      ? [dropdownOption]
+      : [],
+  };
+
+  assert.equal(
+    findFirstEnabledOption(storeField('form_item_shopId_list'), documentRef, () => true, ''),
+    dropdownOption,
+  );
+});
+
+test('finds UpSeller dropdown entries when aria-controls does not resolve', () => {
+  const dropdownOption = option({
+    className: 'up-micro-select-dropdown-menu-item',
+  });
+  const documentRef = {
+    getElementById: () => null,
+    querySelectorAll: selector => selector.includes('.up-micro-select-dropdown')
+      ? [dropdownOption]
+      : [],
+  };
+
+  assert.equal(
+    findFirstEnabledOption(storeField('missing-list'), documentRef, () => true, ''),
+    dropdownOption,
+  );
+});
+
+test('finds the actual UpSeller item-option class without a dropdown wrapper', () => {
+  const dropdownOption = option({
+    className: 'up-micro-select-item up-micro-select-item-option',
+  });
+  const documentRef = {
+    getElementById: () => null,
+    querySelectorAll: selector => selector.includes(
+      '.up-micro-select-item.up-micro-select-item-option',
+    ) ? [dropdownOption] : [],
+  };
+
+  assert.equal(
+    findFirstEnabledOption(storeField('missing-list'), documentRef, () => true, ''),
+    dropdownOption,
+  );
+});
+
+test('uses visible UpSeller options when aria-controls points to a hidden stale list', () => {
+  const hiddenControlledOption = option({
+    className: 'up-micro-select-item up-micro-select-item-option',
+  });
+  const visibleDropdownOption = option({
+    className: 'up-micro-select-item up-micro-select-item-option',
+  });
+  const list = { querySelectorAll: () => [hiddenControlledOption] };
+  const documentRef = {
+    getElementById: () => list,
+    querySelectorAll: selector => selector.includes(
+      '.up-micro-select-item.up-micro-select-item-option',
+    ) ? [visibleDropdownOption] : [],
+  };
+
+  assert.equal(
+    findFirstEnabledOption(
+      storeField('form_item_shopId_list'),
+      documentRef,
+      candidate => candidate === visibleDropdownOption,
+      '',
+    ),
+    visibleDropdownOption,
   );
 });
 
