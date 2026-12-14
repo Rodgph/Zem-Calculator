@@ -60,6 +60,15 @@
     );
   }
 
+  function findFirstEnabledStoreOption(storeField) {
+    return globalThis.ZemStoreSelectUtils.findFirstEnabledOption(
+      storeField,
+      document,
+      isVisible,
+      OPTION_SELECTOR,
+    );
+  }
+
   function findPromotionSelect() {
     const formItem = Array.from(document.querySelectorAll('.ant-form-item')).find(item =>
       /promoção de desconto/i.test(item.textContent || ''),
@@ -2898,8 +2907,8 @@
     storeField.click();
 
     const firstOption = await waitForElement(
-      findFirstEnabledOption,
-      'A lista abriu, mas não encontrei nenhuma loja disponível.',
+      () => findFirstEnabledStoreOption(storeField),
+      'A lista abriu, mas não encontrei nenhuma loja disponível. Confirme se há lojas vinculadas à conta e tente recarregar a página.',
     );
     const storeName = firstOption.textContent?.trim() || firstOption.getAttribute('title') || '';
     firstOption.click();

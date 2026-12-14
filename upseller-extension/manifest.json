@@ -18,6 +18,7 @@
       ],
       "js": [
         "variant-utils.js",
+        "store-select-utils.js",
         "content.js"
       ],
       "run_at": "document_idle"
